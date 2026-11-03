@@ -38,10 +38,15 @@ run_case "C: client up, window already visible" 1 0 "" ""
 expect "already visible" "visible window is left alone"; expect_calls 0
 run_case "D: no client running" 0 1 "" ""
 expect "done: cold start (no client" "plain cold start"; expect_calls 0
-run_case "E: game launch reaches App Running" 1 1 content_log.txt "AppID 1145350 state changed : Fully Installed,App Running," steam://rungameid/1145350
+run_case "E: window visible, game launch reaches App Running" 1 0 content_log.txt "AppID 1145350 state changed : Fully Installed,App Running," steam://rungameid/1145350
 expect "done: game 1145350 started" "game start detected"; expect_calls 0
-run_case "F: game launch swallowed" 1 1 "" "" steam://rungameid/1145350
+run_case "F: window visible, game launch swallowed" 1 0 "" "" steam://rungameid/1145350
 expect "swallowed the game launch" "wedge on game launch"; expect_calls 1
+run_case "H: window hidden, game launch: restart right away, no forward" 1 1 content_log.txt "AppID 1145350 state changed : Fully Installed,App Running," steam://rungameid/1145350
+expect "restarting it instead of forwarding" "no gamble on an idle hidden client"; expect "cold start" "cold start after kill"; expect_calls 1
+if grep -q 'run com.valvesoftware.Steam steam://rungameid/1145350' "$T/calls" && [ "$(grep -c '^flatpak run' "$T/calls")" = 1 ]; then echo "   ok   forwarded 0 times, cold-started once"; else echo "   FAIL forward count"; FAIL=1; fi
+GAME=1 run_case "I: window hidden but a game is running, game launch" 1 1 "" "" steam://rungameid/1145350
+expect "a game is already running, leaving" "never restarts under a running game"; expect_calls 0
 GAME=1 run_case "G: window hidden, no reaction, but a game is running" 1 1 "" ""
 expect "a game is running, not touching" "never kills Steam under a running game"; expect_calls 0
 rm -rf "$T"; echo; [ $FAIL = 0 ] && echo "ALL PASS" || { echo "FAILURES"; exit 1; }

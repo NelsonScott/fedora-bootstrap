@@ -69,6 +69,16 @@ fi
 
 SINCE=$(date -d '-1 second' '+%Y-%m-%d %H:%M:%S')
 was_hidden=0; main_window_hidden && was_hidden=1
+case "$URL" in
+  steam://rungameid/*)
+    # 2026-11-02: a client idling with its main window hidden swallowed 10 of 38 game launches
+    # (3 of the last 4), and even a healthy one took ~14 s, no faster than a cold start. Stop
+    # gambling: restart it right away. A visible window has never swallowed a launch.
+    if [ "$was_hidden" = 1 ] && ! game_running; then
+      log "client idle with a hidden main window: restarting it instead of forwarding"
+      recover "$@"; log "done: restarted idle client (game launch)"; exit 0
+    fi ;;
+esac
 "$FLATPAK" run "$APP" "$@" >/dev/null 2>&1   # forwards to the running client and exits
 log "forwarded to running client (main window hidden before: $was_hidden)"
 
