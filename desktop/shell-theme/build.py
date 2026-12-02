@@ -38,12 +38,6 @@ FROST = """
 #panel.kiwi-panel-dark-text { background-image: url("frost-light.png"); background-repeat: repeat; }
 """
 
-BAR_COMMON = """
-/* The Kiwi menu icon is tinted white by the icon picker's "Bar color" (an inline style). Over a light wallpaper it
-   has to turn dark with the rest of the bar, so this is marked important to win over the inline colour. */
-#panel.kiwi-panel-dark-text .panel-button .menu-button { color: rgba(0, 0, 0, 0.9) !important; }
-"""
-
 NOTIFICATIONS = """
 /* --- Notification banner: a calm dark card ----------------------------------------------------------------
    Warm near-black, hairline edge, soft deep shadow, a quiet header line. */
@@ -78,8 +72,8 @@ NOTIFICATIONS = """
 .message-view .message .message-body, .popup-menu-content .message .message-body { color: rgba(239, 230, 218, 0.72); }
 """
 
-THEMES = {"Desk-islands": STOCK + ISLANDS + BAR_COMMON + NOTIFICATIONS,
-          "Desk-frost": STOCK + FROST + BAR_COMMON + NOTIFICATIONS}
+THEMES = {"Desk-islands": STOCK + ISLANDS + NOTIFICATIONS,
+          "Desk-frost": STOCK + FROST + NOTIFICATIONS}
 
 
 def tile(path, rgb, alpha):

@@ -49,3 +49,9 @@
 .claude-usage-linkrow { padding: 8px 20px 10px; }
 .claude-usage-link { font-size: 13px; font-weight: 600; color: #e07a4f; }
 .claude-usage-linkrow:hover .claude-usage-link { color: #c9683f; }
+
+/* Over a light wallpaper Kiwi's see-through bar turns the bar text dark. The black shadow above is made for a
+   dark bar and becomes a smudge under dark text, so it is dropped in that mode. (A shell theme cannot do this:
+   theme rules never win over an extension's stylesheet.) */
+#panel.kiwi-panel-dark-text .claude-usage-label,
+#panel.kiwi-panel-dark-text .claude-usage-week { text-shadow: none; }

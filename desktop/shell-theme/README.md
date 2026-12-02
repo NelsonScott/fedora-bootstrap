@@ -9,6 +9,11 @@ Both import the stock stylesheet from the running shell and change only three th
 banner (a dark card in place of the grey slab), and the notifications in the calendar / quick settings list. A GNOME
 upgrade therefore brings its own stylesheet along; only these few rules can go stale.
 
+## Current choice (Dec 1 2026, evening)
+Scott did not love the islands and asked for the frosted band: `Desk-frost` plus Kiwi `panel-blur true`.
+`blur-watch.py` (timer-job `blur-watch`, every 30 min for 7 days) samples gnome-shell's memory, switches the blur
+off by itself if it runs away, and sends one verdict at the end. `blur-watch.py --report` shows it so far.
+
 ## What it depends on
 - **User Themes** extension: `gsettings set org.gnome.shell.extensions.user-theme name Desk-islands`
   (`''` puts the stock look back).
@@ -32,7 +37,11 @@ upgrade therefore brings its own stylesheet along; only these few rules can go s
 - A bare see-through bar (text shadow only) fails on mid-bright, busy and half-light half-dark wallpapers. In a
   sample of 215 wallpapers from the rotation: 44% dark, 35% mid, 21% light at the top edge; 4% mixed.
 - St ignores `font-weight` on the banner title and does not recolour the banner's source icon.
-- A stylesheet `!important` does not beat an inline style in St.
+- **A shell theme never wins over an extension's stylesheet**, whatever the specificity and with or without
+  `!important`; it does not beat an inline style either. Anything an extension styles has to be fixed in that
+  extension's own `stylesheet.css` (reload it with `gnome-extensions disable` then `enable`). That is how the blurry
+  usage meter and Rivet count were fixed: both had a black text shadow made for a dark bar, and each now drops it
+  under `#panel.kiwi-panel-dark-text`.
 
 ## The lab (`lab/`)
 `lab/lab.sh steps.sh` starts a private headless gnome-shell (own runtime dir, own D-Bus limited to dconf, own copy of
