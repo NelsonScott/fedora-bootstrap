@@ -217,7 +217,7 @@ sleep-inactive-battery-type='nothing'
 app-picker-layout=[{'org.gnome.Contacts.desktop': <{'position': <0>}>, 'org.fedoraproject.MediaWriter.desktop': <{'position': <1>}>, 'org.gnome.Weather.desktop': <{'position': <2>}>, 'org.gnome.clocks.desktop': <{'position': <3>}>, 'org.gnome.Maps.desktop': <{'position': <4>}>, 'org.gnome.SimpleScan.desktop': <{'position': <5>}>, 'libreoffice-calc.desktop': <{'position': <6>}>, 'org.gnome.Settings.desktop': <{'position': <7>}>, 'org.gnome.Boxes.desktop': <{'position': <8>}>, 'org.gnome.Showtime.desktop': <{'position': <9>}>, 'libreoffice-impress.desktop': <{'position': <10>}>, 'org.gnome.Snapshot.desktop': <{'position': <11>}>, 'org.gnome.Characters.desktop': <{'position': <12>}>, 'Utilities': <{'position': <13>}>, 'System': <{'position': <14>}>, 'org.gnome.Tour.desktop': <{'position': <15>}>, 'org.gnome.Yelp.desktop': <{'position': <16>}>, 'libreoffice-writer.desktop': <{'position': <17>}>, 'org.gnome.Ptyxis.desktop': <{'position': <18>}>, '1password.desktop': <{'position': <19>}>, 'btop.desktop': <{'position': <20>}>, 'com.github.hluk.copyq.desktop': <{'position': <21>}>, 'htop.desktop': <{'position': <22>}>, 'org.gnome.Meld.desktop': <{'position': <23>}>}, {'nvidia-settings.desktop': <{'position': <0>}>, 'com.valvesoftware.Steam.desktop': <{'position': <1>}>, 'org.videolan.VLC.desktop': <{'position': <2>}>}]
 disable-user-extensions=false
 disabled-extensions=['Rounded_Corners@lennart-k']
-enabled-extensions=['background-logo@fedorahosted.org', 'keyd@keyd.rvaiya.github.com', 'tilingshell@ferrarodomenico.com', 'ding@rastersoft.com', 'dash-to-dock@micxgx.gmail.com', 'rounded-window-corners@fxgn', 'kiwimenu@kemma', 'kiwi@kemma', 'just-perfection-desktop@just-perfection', 'copyous@boerdereinar.dev', 'user-theme@gnome-shell-extensions.gcampax.github.com', 'claude-usage@scottnelson', 'azclock@azclock.gitlab.com', 'burn-my-windows@schneegans.github.com']
+enabled-extensions=['background-logo@fedorahosted.org', 'keyd@keyd.rvaiya.github.com', 'tilingshell@ferrarodomenico.com', 'ding@rastersoft.com', 'dash-to-dock@micxgx.gmail.com', 'rounded-window-corners@fxgn', 'kiwimenu@kemma', 'kiwi@kemma', 'just-perfection-desktop@just-perfection', 'copyous@boerdereinar.dev', 'user-theme@gnome-shell-extensions.gcampax.github.com', 'claude-usage@scottnelson', 'azclock@azclock.gitlab.com', 'burn-my-windows@schneegans.github.com', 'nightthemeswitcher@romainvigier.fr']
 welcome-dialog-last-shown-version='50.0'
 
 [shell/extensions/azclock]
@@ -330,6 +330,12 @@ support-notifier-showed-version=36
 
 [shell/extensions/kiwi]
 panel-transparency-level=20
+
+[shell/extensions/nightthemeswitcher/time]
+manual-schedule=true
+nightthemeswitcher-ondemand-keybinding=@as []
+sunrise=6.0
+sunset=20.0
 
 [shell/extensions/openbar]
 accent-color=['0', '0.75', '0.75']

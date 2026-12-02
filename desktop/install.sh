@@ -110,7 +110,9 @@ install -Dm644 "$DIR/config/environment.d/50-cursor.conf"   "$HOME/.config/envir
 # ---------------------------------------------------------------------------
 GVER="$(gnome-shell --version | grep -oE '[0-9]+' | head -1)"
 # copyous = clipboard manager (Maccy-style; replaced CopyQ Aug 2026).
-for UUID in kiwi@kemma kiwimenu@kemma rounded-window-corners@fxgn Rounded_Corners@lennart-k copyous@boerdereinar.dev; do
+# nightthemeswitcher = dark mode 8 PM to 6 AM (Dec 2026). Its own Super+Shift+T
+# shortcut is cleared in gnome.dconf: that chord is "snap all windows".
+for UUID in kiwi@kemma kiwimenu@kemma rounded-window-corners@fxgn Rounded_Corners@lennart-k copyous@boerdereinar.dev nightthemeswitcher@romainvigier.fr; do
   if ! gnome-extensions info "$UUID" &>/dev/null; then
     echo ">>> desktop: installing extension $UUID"
     INFO=$(curl -sfL "https://extensions.gnome.org/extension-info/?uuid=$UUID&shell_version=$GVER")
