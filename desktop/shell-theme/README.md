@@ -9,10 +9,12 @@ Both import the stock stylesheet from the running shell and change only three th
 banner (a dark card in place of the grey slab), and the notifications in the calendar / quick settings list. A GNOME
 upgrade therefore brings its own stylesheet along; only these few rules can go stale.
 
-## Current choice (Dec 1 2026, evening)
-Scott did not love the islands and asked for the frosted band: `Desk-frost` plus Kiwi `panel-blur true`.
-`blur-watch.py` (timer-job `blur-watch`, every 30 min for 7 days) samples gnome-shell's memory, switches the blur
-off by itself if it runs away, and sends one verdict at the end. `blur-watch.py --report` shows it so far.
+## Current choice (Dec 1 2026, late evening)
+Scott tried the islands and the frosted band on his real bar and went back to the original solid black bar:
+`Desk-plain` (stock bar, only the notification cards restyled), Kiwi panel transparency off, icon picker Bar color
+White. `Desk-islands` and `Desk-frost` stay installed for another try. `blur-watch.py` is kept for the day the blur
+is switched on again (`timer-job add blur-watch --cron "*/30 * * * *" --timeout 90 --cmd "python3 <path>/blur-watch.py"`,
+after deleting `~/.local/state/blur-watch/`).
 
 ## What it depends on
 - **User Themes** extension: `gsettings set org.gnome.shell.extensions.user-theme name Desk-islands`

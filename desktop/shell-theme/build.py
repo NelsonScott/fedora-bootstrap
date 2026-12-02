@@ -72,7 +72,8 @@ NOTIFICATIONS = """
 .message-view .message .message-body, .popup-menu-content .message .message-body { color: rgba(239, 230, 218, 0.72); }
 """
 
-THEMES = {"Desk-islands": STOCK + ISLANDS + NOTIFICATIONS,
+THEMES = {"Desk-plain": STOCK + NOTIFICATIONS,          # the stock bar untouched; only the notification cards
+          "Desk-islands": STOCK + ISLANDS + NOTIFICATIONS,
           "Desk-frost": STOCK + FROST + NOTIFICATIONS}
 
 
