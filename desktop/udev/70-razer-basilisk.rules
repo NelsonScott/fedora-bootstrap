@@ -1,0 +1,7 @@
+# Lets the logged-in user talk to the Razer Basilisk V2 (1532:0085) over hidraw, so desktop/bin/razerctl can read
+# and set the DPI levels saved in the mouse without root and without a kernel driver.
+# Numbered 70- because uaccess tags must be set before 73-seat-late.rules.
+# Install:  sudo install -m 644 70-razer-basilisk.rules /etc/udev/rules.d/ && sudo udevadm control --reload
+#           && sudo udevadm trigger --subsystem-match=hidraw --action=add
+# Undo:     sudo rm /etc/udev/rules.d/70-razer-basilisk.rules && sudo udevadm control --reload
+KERNEL=="hidraw*", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0085", TAG+="uaccess"
