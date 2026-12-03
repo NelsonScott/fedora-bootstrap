@@ -1,5 +1,5 @@
-/* "Glass" build (Dec 2026): one dark see-through card with a big figure and a wavy line per limit, PC tiles on
-   top. St cannot blur what is behind a menu, so the glass is a 90% dark warm tint with a hairline border.
+/* "Glass" build, split (Dec 2026): two buttons, two dark see-through cards (This PC; Usage limits with a big
+   figure and a wavy line per limit). St cannot blur what is behind a menu, so the glass is a 90% dark warm tint with a hairline border.
    Palette: cream #f4f0ea · dim cream 55% · orange #e07a4f · amber #e8a04c · red #f0736a · teal #5fb3a1 */
 
 /* ---- bar (top panel) ---- */
@@ -14,7 +14,7 @@
 .claude-usage-stale { color: #9a938a; }
 
 /* PC figures in the bar: quiet grey until one runs hot, then amber, then a red glowing pill */
-.cu-sys { spacing: 0; margin-right: 8px; }
+.cu-sys { spacing: 2px; }
 .cu-chip { spacing: 4px; padding: 0 7px; margin: 5px 0; border-radius: 10px; }
 .cu-chip-tag { font-size: 10px; font-weight: 700; color: rgba(244,240,234,0.42); }
 .cu-chip-val { font-size: 12px; font-weight: 600; color: rgba(244,240,234,0.78); font-feature-settings: "tnum";
@@ -24,51 +24,66 @@
 .cu-chip.crit .cu-chip-tag { color: rgba(255,226,220,0.85); }
 .cu-chip.crit .cu-chip-val { color: #ffffff; }
 
-/* ---- card ---- */
+/* ---- cards (both menus) ---- */
 .claude-usage-menu .popup-menu-content { background-color: rgba(31,26,27,0.90); border: 1px solid rgba(255,255,255,0.10);
                                          border-radius: 22px; padding: 0; }
-.cu-card { width: 348px; padding: 18px 20px 12px; }
+.cu-card { padding: 18px 21px 12px; }
 .cu-head { spacing: 8px; }
 .cu-title { font-size: 16px; font-weight: 500; color: #f4f0ea; }
-.cu-dim { font-size: 11px; color: rgba(244,240,234,0.52); }
+.cu-dim { font-size: 11px; color: #a39d98; }
 .cu-dim.warn { color: #e8a04c; }
 .cu-dim.crit { color: #f0736a; }
-.cu-sep { height: 1px; background-color: rgba(255,255,255,0.09); margin: 14px 0 12px; }
-.cu-iconbtn { padding: 5px; border-radius: 99px; color: rgba(244,240,234,0.6); background-color: rgba(255,255,255,0.07); }
+.cu-sep { height: 1px; background-color: rgba(255,255,255,0.10); margin: 14px 0 12px; }
+.cu-hair { height: 1px; background-color: rgba(255,255,255,0.10); }
+.cu-iconbtn { width: 26px; height: 26px; border-radius: 13px; color: #cfc9c2; background-color: rgba(255,255,255,0.08); }
 .cu-iconbtn:hover, .cu-iconbtn:focus { color: #ffffff; background-color: rgba(255,255,255,0.16); }
 
-/* This PC tiles */
-.cu-tiles { spacing: 8px; margin-top: 10px; }
-.cu-tile { padding: 8px 9px 7px; border-radius: 12px; background-color: rgba(255,255,255,0.055); }
-.cu-tile-tag { font-size: 10px; font-weight: 700; color: rgba(244,240,234,0.45); }
-.cu-tile-val { font-size: 19px; font-weight: 400; color: #f4f0ea; font-feature-settings: "tnum"; margin: 1px 0 5px; }
-.cu-tile-sub { font-size: 10px; color: rgba(244,240,234,0.45); margin-top: 5px; }
-.cu-track { height: 3px; border-radius: 2px; background-color: rgba(255,255,255,0.13); }
-.cu-fill { height: 3px; border-radius: 2px; background-color: rgba(244,240,234,0.85); }
+/* ---- This PC card (SplitPC design) ---- */
+.cu-pc-card { padding: 18px 21px 16px; spacing: 14px; }
+.cu-alert { spacing: 9px; padding: 9px 11px; border-radius: 12px; background-color: rgba(245,133,120,0.16);
+            border: 1px solid rgba(245,133,120,0.45); }
+.cu-alert-icon { icon-size: 15px; color: #f58578; margin-top: 1px; }
+.cu-alert-text { font-size: 12px; color: #ffd9d3; }
+.cu-grid, .cu-grid-row { spacing: 10px; }
+.cu-ptile { spacing: 5px; padding: 11px 12px 12px; border-radius: 14px; background-color: rgba(255,255,255,0.05);
+            border: 1px solid rgba(255,255,255,0.07); }
+.cu-ptile-name { font-size: 12px; font-weight: 600; color: #cfc9c2; }
+.cu-ptile-val { font-size: 28px; font-weight: 300; color: #f4f0ea; font-feature-settings: "tnum"; }
+.cu-ptile-sub { font-size: 11px; color: #a39d98; }
+.cu-track { height: 3px; border-radius: 2px; background-color: rgba(255,255,255,0.14); margin-top: 2px; }
+.cu-fill { height: 3px; border-radius: 2px; background-color: #cfc9c2; }
 .cu-fill.warn { background-color: #e8a04c; }
-.cu-fill.crit { background-color: #ff8a7d; }
-.cu-tile.warn .cu-tile-val { color: #e8a04c; }
-.cu-tile.crit { background-color: rgba(222,62,48,0.30); box-shadow: 0 0 12px 1px rgba(255,78,58,0.65); }
-.cu-tile.crit .cu-tile-val { color: #ffffff; }
-.cu-tile.crit .cu-tile-tag, .cu-tile.crit .cu-tile-sub { color: rgba(255,226,220,0.8); }
-.cu-top { margin-top: 9px; }
+.cu-fill.crit { background-color: #ff9d91; }
+.cu-ptile.warn .cu-ptile-val { color: #e8a04c; }
+.cu-ptile.crit { background-color: rgba(245,133,120,0.14); border-color: rgba(245,133,120,0.55);
+                 box-shadow: 0 0 16px rgba(245,90,70,0.45); }
+.cu-ptile.crit .cu-ptile-val { color: #ff9d91; }
+.cu-sect { spacing: 7px; }
+.cu-sect-title { font-size: 12px; font-weight: 600; color: #cfc9c2; }
+.cu-proc { spacing: 8px; }
+.cu-proc-name { font-size: 12px; color: #f4f0ea; }
+.cu-proc-gb { font-size: 12px; font-weight: 600; color: #f4f0ea; width: 56px; text-align: right; font-feature-settings: "tnum"; }
+.cu-disk-val { font-size: 12px; color: #a39d98; }
+.cu-disk-val.warn { color: #e8a04c; }
+.cu-disk-val.crit { color: #f0736a; }
 
+/* ---- usage card (Main design) ---- */
 /* provider line: "✳ Claude Code  Max 20x" */
 .cu-provider { spacing: 8px; margin-top: 12px; }
 .cu-provider-icon { icon-size: 15px; color: #e07a4f; }
 .cu-provider-dot { width: 9px; height: 9px; border-radius: 5px; background-color: #e8a04c; margin: 0 3px; }
 .cu-provider-name { font-size: 14px; font-weight: 600; color: #f4f0ea; }
-.cu-plan { font-size: 11px; color: rgba(244,240,234,0.52); }
+.cu-plan { font-size: 11px; color: #a39d98; }
 
 /* one limit */
 .cu-limits { spacing: 6px; }
 .cu-limit { margin-top: 12px; }
 .cu-limit-title { font-size: 13px; font-weight: 600; color: #f4f0ea; margin-bottom: 1px; }
-.cu-big { font-size: 31px; font-weight: 300; color: #f4f0ea; font-feature-settings: "tnum"; }
+.cu-big { font-size: 32px; font-weight: 300; color: #f4f0ea; font-feature-settings: "tnum"; }
 .cu-big.warn { color: #e8a04c; }
 .cu-big.crit { color: #f0736a; }
 .cu-big.amber { color: #f4f0ea; }
-.cu-unit { font-size: 11px; color: rgba(244,240,234,0.52); margin: 0 0 6px 4px; }
+.cu-unit { font-size: 11px; color: #a39d98; margin: 0 0 6px 4px; }
 .cu-wave { height: 12px; margin-top: 7px; }
 .cu-notes { spacing: 3px; margin-top: 7px; }
 

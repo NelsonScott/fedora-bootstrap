@@ -11,10 +11,12 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-// "Glass" build (Dec 2026). One dark see-through card:
-//   bar      CPU 12%  MEM 55%  GPU 3%  VRAM 35%   ✳ 37%  W 37%     (a PC figure glows red from 90%)
-//   card     This PC tiles · Usage limits (big figure + wavy line per limit) · OpenRouter credits · footer
+// "Glass" build, split (Dec 2026). Two buttons from one extension, each with its own dark see-through card:
+//   bar      [CPU 12%  MEM 55%  GPU 3%  VRAM 35%] [✳ 37%  W 37%]     (a PC figure glows red from 90%)
+//   PC card      This PC · alert when graphics memory is nearly full · 2x2 tiles · who holds graphics memory · disk
+//   usage card   Usage limits (big figure + wavy line per limit) · OpenRouter credits · claude.ai →
 // The Claude figures in the bar are unchanged from the "2d" build: session % and the tightest weekly %, as % USED.
+// One SysSampler (owned by the extension) feeds the PC button.
 
 const POLL_SECONDS = 120;
 const SYS_SECONDS = 4;
@@ -24,6 +26,7 @@ const OR_CACHE_PATH = GLib.build_filenamev([GLib.get_home_dir(), '.cache', 'open
 const OR_STALE_SECONDS = 2 * 3600; // written every 30 min by openrouter-usage.timer
 const WEEK_HOT_PCT = 80;           // weekly figure in the bar goes warm red from here
 const PC_HOT = 90, PC_WARM = 75;   // CPU / memory / GPU / VRAM: red glow, amber
+const CARD_WIDTH = 346;            // + the menu's 1px border = the design's 348px card
 const VERTICAL = Clutter.Orientation.VERTICAL;
 
 const WAVE_RGB = {
@@ -76,10 +79,6 @@ function fmtReset(iso) {
     const left = d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`;
     const when = mins < 24 * 60 ? local.format('%-I:%M %p') : local.format('%a %-I:%M %p');
     return `Resets ${when} · in ${left}`;
-}
-
-function gb(n) {
-    return n >= 100 ? `${Math.round(n)}` : n >= 10 ? n.toFixed(0) : n.toFixed(1);
 }
 
 // "/home/x/projects/chatterbox/.venv/bin/python" -> "chatterbox"; ".../llama-server --model ..." -> "llama-server"
@@ -330,21 +329,41 @@ class SysSampler {
     }
 }
 
-const PC_KEYS = [['cpu', 'CPU'], ['mem', 'MEM'], ['gpu', 'GPU'], ['vram', 'VRAM']];
 
-class Indicator extends PanelMenu.Button {
+// "1.4 TB" / "512 GB" (decimal, as disks are sold)
+function fmtBytes(n) {
+    if (n >= 1e12) return `${(n / 1e12).toFixed(1).replace(/\.0$/, '')} TB`;
+    return `${Math.round(n / 1e9)} GB`;
+}
+
+// A card inside a panel menu: one fixed-width St box in a menu section.
+function addCard(menu, styleClass) {
+    menu.actor.add_style_class_name('claude-usage-menu');
+    const section = new PopupMenu.PopupMenuSection();
+    const card = new St.BoxLayout({orientation: VERTICAL, style_class: styleClass, width: CARD_WIDTH});
+    section.actor.add_child(card);
+    menu.addMenuItem(section);
+    return card;
+}
+
+const PC_KEYS = [['cpu', 'CPU', 'CPU'], ['mem', 'MEM', 'Memory'], ['gpu', 'GPU', 'GPU'], ['vram', 'VRAM', 'Graphics memory']];
+
+// ---------------------------------------------------------------- PC button: chips in the bar, This PC card
+class PcIndicator extends PanelMenu.Button {
     static {
         GObject.registerClass(this);
     }
 
-    _init(extPath) {
-        super._init(0.5, 'Claude Usage');
-        this._extPath = extPath;
+    _init() {
+        super._init(0.5, 'This PC');
+        this._raw = {};
+        this._sysOverride = null; // QA: pinned figures (D-Bus Sys)
+        this._procs = [];
+        this._cancel = new Gio.Cancellable();
 
-        // ---- bar: CPU 12%  MEM 55%  GPU 3%  VRAM 35%   ✳ 37%  W 37% ----
-        const box = new St.BoxLayout({style_class: 'claude-usage-box'});
-        this._chips = {};
+        // ---- bar: CPU 12%  MEM 55%  GPU 3%  VRAM 35% ----
         const sys = new St.BoxLayout({style_class: 'cu-sys', y_align: Clutter.ActorAlign.CENTER});
+        this._chips = {};
         for (const [key, tag] of PC_KEYS) {
             const chip = new St.BoxLayout({style_class: 'cu-chip ok', y_align: Clutter.ActorAlign.CENTER, visible: key === 'cpu' || key === 'mem'});
             chip.add_child(new St.Label({text: tag, style_class: 'cu-chip-tag', y_align: Clutter.ActorAlign.CENTER}));
@@ -353,54 +372,208 @@ class Indicator extends PanelMenu.Button {
             sys.add_child(chip);
             this._chips[key] = chip;
         }
+        this.add_child(sys);
+
+        // ---- card ----
+        const card = addCard(this.menu, 'cu-card cu-pc-card');
+
+        const head = new St.BoxLayout({style_class: 'cu-head'});
+        head.add_child(new St.Label({text: 'This PC', style_class: 'cu-title', x_expand: true, y_align: Clutter.ActorAlign.CENTER}));
+        head.add_child(new St.Label({text: `Live · every ${SYS_SECONDS} s`, style_class: 'cu-dim', y_align: Clutter.ActorAlign.CENTER}));
+        card.add_child(head);
+
+        // red banner, only while graphics memory is at 90% or more
+        this._alert = new St.BoxLayout({style_class: 'cu-alert', visible: false});
+        this._alert.add_child(new St.Icon({icon_name: 'dialog-warning-symbolic', style_class: 'cu-alert-icon', y_align: Clutter.ActorAlign.START}));
+        this._alertText = new St.Label({style_class: 'cu-alert-text', x_expand: true});
+        this._alertText.clutter_text.line_wrap = true;
+        this._alert.add_child(this._alertText);
+        card.add_child(this._alert);
+
+        // 2x2 tiles: name, big figure, thin bar, sub line
+        const grid = new St.BoxLayout({orientation: VERTICAL, style_class: 'cu-grid'});
+        this._tiles = {};
+        this._rows = [];
+        for (let r = 0; r < 2; r++) {
+            const row = new St.BoxLayout({style_class: 'cu-grid-row', x_expand: true});
+            row.layout_manager.homogeneous = true;
+            for (const [key, , name] of PC_KEYS.slice(r * 2, r * 2 + 2)) {
+                const tile = new St.BoxLayout({orientation: VERTICAL, style_class: 'cu-ptile ok', x_expand: true});
+                tile.add_child(new St.Label({text: name, style_class: 'cu-ptile-name'}));
+                tile._val = new St.Label({text: '–', style_class: 'cu-ptile-val'});
+                tile._bar = new BarTrack({style_class: 'cu-track', x_expand: true, clip_to_allocation: true});
+                tile._sub = new St.Label({text: ' ', style_class: 'cu-ptile-sub'});
+                tile.add_child(tile._val);
+                tile.add_child(tile._bar);
+                tile.add_child(tile._sub);
+                row.add_child(tile);
+                this._tiles[key] = tile;
+            }
+            grid.add_child(row);
+            this._rows.push(row);
+        }
+        card.add_child(grid);
+
+        // Holding graphics memory: top three, GB right-aligned
+        this._procSep = new St.Widget({style_class: 'cu-hair', x_expand: true, visible: false});
+        card.add_child(this._procSep);
+        this._procBox = new St.BoxLayout({orientation: VERTICAL, style_class: 'cu-sect', visible: false});
+        this._procBox.add_child(new St.Label({text: 'Holding graphics memory', style_class: 'cu-sect-title'}));
+        this._procRows = [];
+        for (let i = 0; i < 3; i++) {
+            const row = new St.BoxLayout({style_class: 'cu-proc', visible: false});
+            row._name = new St.Label({style_class: 'cu-proc-name', x_expand: true});
+            row._name.clutter_text.ellipsize = 3; // Pango.EllipsizeMode.END
+            row._gb = new St.Label({style_class: 'cu-proc-gb'});
+            row.add_child(row._name);
+            row.add_child(row._gb);
+            this._procBox.add_child(row);
+            this._procRows.push(row);
+        }
+        card.add_child(this._procBox);
+
+        // Disk
+        card.add_child(new St.Widget({style_class: 'cu-hair', x_expand: true}));
+        const disk = new St.BoxLayout({style_class: 'cu-disk'});
+        disk.add_child(new St.Label({text: 'Disk', style_class: 'cu-sect-title', x_expand: true}));
+        this._disk = new St.Label({text: '', style_class: 'cu-disk-val'});
+        disk.add_child(this._disk);
+        card.add_child(disk);
+
+        this.menu.connect('open-state-changed', (m, open) => {
+            if (!open) return;
+            this._refreshProcs();
+            this._refreshDisk();
+        });
+        this._refreshDisk();
+    }
+
+    // Every sample from the shared SysSampler (also while the card is open: the tiles stay live).
+    _onSys(raw) {
+        if (this._destroyed) return;
+        this._raw = raw;
+        const s = this._sysOverride ? {...raw, ...this._sysOverride} : raw;
+        const subs = {
+            cpu: Number.isFinite(s.load) ? `load ${s.load.toFixed(1)}` : ' ',
+            mem: Number.isFinite(s.memUsedGb) ? `${Math.round(s.memUsedGb)} of ${Math.round(s.memTotalGb)} GB` : ' ',
+            gpu: Number.isFinite(s.gpuTemp) ? `${Math.round(s.gpuTemp)} °C` : ' ',
+            vram: Number.isFinite(s.vramUsedGb) ? `${s.vramUsedGb.toFixed(1)} of ${Math.round(s.vramTotalGb)} GB` : ' ',
+        };
+        for (const [key] of PC_KEYS) {
+            const v = s[key], has = Number.isFinite(v);
+            const level = pcLevel(v), text = has ? `${Math.round(clampPct(v))}%` : '–';
+            const chip = this._chips[key], tile = this._tiles[key];
+            chip.visible = has || key === 'cpu' || key === 'mem';
+            chip._val.text = text;
+            chip.style_class = `cu-chip ${level}`;
+            tile.visible = chip.visible;
+            tile._val.text = text;
+            tile.style_class = `cu-ptile ${level}`;
+            tile._bar.setFrac(clampPct(v) / 100, level);
+            tile._sub.text = subs[key];
+        }
+        this._rows[1].visible = this._tiles.gpu.visible || this._tiles.vram.visible;
+
+        const full = Number.isFinite(s.vram) && s.vram >= PC_HOT;
+        const who = this._procs[0]?.name;
+        this._alertText.text = 'Graphics memory is nearly full. Past this point the screens can go black.' +
+            (who ? ` ${who} holds most of it.` : '');
+        this._alert.visible = full;
+    }
+
+    // Who holds the graphics memory, biggest first. Asked only when the card opens.
+    _refreshProcs() {
+        const pinned = this._sysOverride?.procs;
+        if (pinned !== undefined) {
+            this._setProcs((pinned ?? []).map(([name, g]) => ({name, mb: g * 1024})));
+            return;
+        }
+        let proc;
+        try {
+            proc = Gio.Subprocess.new(
+                ['nvidia-smi', '--query-compute-apps=used_memory,name', '--format=csv,noheader,nounits'],
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
+        } catch (e) {
+            return; // no NVIDIA tools: the section stays hidden
+        }
+        proc.communicate_utf8_async(null, this._cancel, (p, res) => {
+            try {
+                const [, out] = p.communicate_utf8_finish(res);
+                const rows = String(out ?? '').trim().split('\n').map(l => {
+                    const i = l.indexOf(',');
+                    return {mb: parseFloat(l.slice(0, i)), name: procName(l.slice(i + 1))};
+                }).filter(r => Number.isFinite(r.mb) && r.mb >= 100);
+                this._setProcs(rows);
+            } catch (e) {
+                // cancelled on disable, or nvidia-smi failed this once: keep the last list
+            }
+        });
+    }
+
+    _setProcs(rows) {
+        if (this._destroyed) return;
+        this._procs = rows.sort((a, b) => b.mb - a.mb).slice(0, 3);
+        this._procRows.forEach((row, i) => {
+            const r = this._procs[i];
+            row.visible = !!r;
+            if (!r) return;
+            row._name.text = r.name;
+            row._gb.text = `${(r.mb / 1024).toFixed(1)} GB`;
+        });
+        this._procBox.visible = this._procSep.visible = this._procs.length > 0;
+        this._onSys(this._raw); // the alert names the top process
+    }
+
+    // "1.4 TB free of 2 TB" for the home disk; amber from 90% used, red from 95%.
+    _refreshDisk() {
+        Gio.File.new_for_path(GLib.get_home_dir()).query_filesystem_info_async(
+            'filesystem::size,filesystem::free', GLib.PRIORITY_LOW, this._cancel, (f, res) => {
+                try {
+                    const info = f.query_filesystem_info_finish(res);
+                    const size = info.get_attribute_uint64('filesystem::size'), free = info.get_attribute_uint64('filesystem::free');
+                    if (size <= 0 || this._destroyed) return;
+                    const used = 100 * (size - free) / size;
+                    this._disk.text = `${fmtBytes(free)} free of ${fmtBytes(size)}`;
+                    this._disk.style_class = 'cu-disk-val' + (used >= 95 ? ' crit' : used >= 90 ? ' warn' : '');
+                } catch (e) {
+                    // cancelled or unreadable: leave the last text
+                }
+            });
+    }
+
+    destroy() {
+        this._destroyed = true;
+        this._cancel.cancel();
+        super.destroy();
+    }
+}
+
+// ---------------------------------------------------------------- Claude button: figures in the bar, usage card
+class UsageIndicator extends PanelMenu.Button {
+    static {
+        GObject.registerClass(this);
+    }
+
+    _init(extPath) {
+        super._init(0.5, 'Claude Usage');
+        this._extPath = extPath;
+
+        // ---- bar: ✳ 37%  W 37% ----
+        const box = new St.BoxLayout({style_class: 'claude-usage-box'});
         this._icon = new St.Icon({
             gicon: new Gio.FileIcon({file: Gio.File.new_for_path(GLib.build_filenamev([extPath, 'claude-symbolic.svg']))}),
             style_class: 'system-status-icon claude-usage-icon',
         });
         this._label = new St.Label({text: '…', y_align: Clutter.ActorAlign.CENTER, style_class: 'claude-usage-label'});
         this._week = new St.Label({text: '', y_align: Clutter.ActorAlign.CENTER, style_class: 'claude-usage-week', visible: false});
-        box.add_child(sys);
         box.add_child(this._icon);
         box.add_child(this._label);
         box.add_child(this._week);
         this.add_child(box);
 
         // ---- card ----
-        this.menu.actor.add_style_class_name('claude-usage-menu');
-        const section = new PopupMenu.PopupMenuSection();
-        const card = new St.BoxLayout({orientation: VERTICAL, style_class: 'cu-card'});
-        section.actor.add_child(card);
-        this.menu.addMenuItem(section);
+        const card = addCard(this.menu, 'cu-card');
 
-        // This PC
-        const pcHead = new St.BoxLayout({style_class: 'cu-head'});
-        pcHead.add_child(new St.Label({text: 'This PC', style_class: 'cu-title', x_expand: true, y_align: Clutter.ActorAlign.CENTER}));
-        this._disk = new St.Label({text: '', style_class: 'cu-dim', y_align: Clutter.ActorAlign.CENTER});
-        pcHead.add_child(this._disk);
-        card.add_child(pcHead);
-
-        const tiles = new St.BoxLayout({style_class: 'cu-tiles', x_expand: true});
-        this._tiles = {};
-        for (const [key, tag] of PC_KEYS) {
-            const tile = new St.BoxLayout({orientation: VERTICAL, style_class: 'cu-tile ok', x_expand: true});
-            tile.add_child(new St.Label({text: tag, style_class: 'cu-tile-tag'}));
-            tile._val = new St.Label({text: '–', style_class: 'cu-tile-val'});
-            tile._bar = new BarTrack({style_class: 'cu-track', x_expand: true, clip_to_allocation: true});
-            tile._sub = new St.Label({text: ' ', style_class: 'cu-tile-sub'});
-            tile.add_child(tile._val);
-            tile.add_child(tile._bar);
-            tile.add_child(tile._sub);
-            tiles.add_child(tile);
-            this._tiles[key] = tile;
-        }
-        card.add_child(tiles);
-        this._top = new St.Label({text: '', style_class: 'cu-dim cu-top', visible: false});
-        this._top.clutter_text.line_wrap = true;
-        card.add_child(this._top);
-
-        card.add_child(new St.Widget({style_class: 'cu-sep', x_expand: true}));
-
-        // Usage limits
         const head = new St.BoxLayout({style_class: 'cu-head'});
         head.add_child(new St.Label({text: 'Usage limits', style_class: 'cu-title', x_expand: true, y_align: Clutter.ActorAlign.CENTER}));
         this._status = new St.Label({text: '', style_class: 'cu-dim', y_align: Clutter.ActorAlign.CENTER});
@@ -441,100 +614,19 @@ class Indicator extends PanelMenu.Button {
         card.add_child(foot);
 
         this.menu.connect('open-state-changed', (m, open) => {
-            if (!open) return;
-            this._showAge();
-            this._refreshTop();
-            this._refreshDisk();
+            if (open) this._showAge();
         });
 
         this._session = new Soup.Session({timeout: 20});
         this._cancel = new Gio.Cancellable();
         this._lastOk = null;
         this._backoffUntil = 0; // unix secs; set from a 429's Retry-After
-        this._sysOverride = null;
-        this._sampler = new SysSampler(s => this._onSys(s));
-        this._sampler.start();
-        this._refreshDisk();
         this._refresh();
         this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, POLL_SECONDS, () => {
             this._refresh();
             return GLib.SOURCE_CONTINUE;
         });
     }
-
-    // ---------- This PC ----------
-
-    _onSys(raw) {
-        const s = this._sysOverride ? {...raw, ...this._sysOverride} : raw;
-        const subs = {
-            cpu: Number.isFinite(s.load) ? `load ${s.load.toFixed(1)}` : ' ',
-            mem: Number.isFinite(s.memUsedGb) ? `${gb(s.memUsedGb)} of ${gb(s.memTotalGb)} GB` : ' ',
-            gpu: Number.isFinite(s.gpuTemp) ? `${Math.round(s.gpuTemp)}°C` : ' ',
-            vram: Number.isFinite(s.vramUsedGb) ? `${gb(s.vramUsedGb)} of ${gb(s.vramTotalGb)} GB` : ' ',
-        };
-        for (const [key] of PC_KEYS) {
-            const v = s[key], has = Number.isFinite(v);
-            const level = pcLevel(v), text = has ? `${Math.round(clampPct(v))}%` : '–';
-            const chip = this._chips[key], tile = this._tiles[key];
-            chip.visible = has || key === 'cpu' || key === 'mem';
-            chip._val.text = text;
-            chip.style_class = `cu-chip ${level}`;
-            tile.visible = chip.visible;
-            tile._val.text = text;
-            tile.style_class = `cu-tile ${level}`;
-            tile._bar.setFrac(clampPct(v) / 100, level);
-            tile._sub.text = subs[key];
-        }
-    }
-
-    // Free space on the home disk; amber from 90% used, red from 95%.
-    _refreshDisk() {
-        Gio.File.new_for_path(GLib.get_home_dir()).query_filesystem_info_async(
-            'filesystem::size,filesystem::free', GLib.PRIORITY_LOW, this._cancel, (f, res) => {
-                try {
-                    const info = f.query_filesystem_info_finish(res);
-                    const size = info.get_attribute_uint64('filesystem::size'), free = info.get_attribute_uint64('filesystem::free');
-                    if (size <= 0) return;
-                    const used = 100 * (size - free) / size;
-                    this._disk.text = `Disk · ${gb(free / 1e9)} GB free`;
-                    this._disk.style_class = 'cu-dim' + (used >= 95 ? ' crit' : used >= 90 ? ' warn' : '');
-                } catch (e) {
-                    // cancelled or unreadable: leave the last text
-                }
-            });
-    }
-
-    // Who holds the graphics memory, biggest first. Asked only when the card opens.
-    _refreshTop() {
-        if (this._sysOverride?.top !== undefined) {
-            this._top.text = this._sysOverride.top;
-            this._top.visible = !!this._sysOverride.top;
-            return;
-        }
-        let proc;
-        try {
-            proc = Gio.Subprocess.new(
-                ['nvidia-smi', '--query-compute-apps=used_memory,name', '--format=csv,noheader,nounits'],
-                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
-        } catch (e) {
-            return;
-        }
-        proc.communicate_utf8_async(null, this._cancel, (p, res) => {
-            try {
-                const [, out] = p.communicate_utf8_finish(res);
-                const rows = String(out ?? '').trim().split('\n').map(l => {
-                    const i = l.indexOf(',');
-                    return {mb: parseFloat(l.slice(0, i)), name: procName(l.slice(i + 1))};
-                }).filter(r => Number.isFinite(r.mb) && r.mb >= 1024).sort((a, b) => b.mb - a.mb).slice(0, 3);
-                this._top.text = rows.length ? 'GPU memory in GB · ' + rows.map(r => `${r.name} ${gb(r.mb / 1024)}`).join(' · ') : '';
-                this._top.visible = rows.length > 0;
-            } catch (e) {
-                // cancelled or failed: keep the last line
-            }
-        });
-    }
-
-    // ---------- Claude ----------
 
     _block(key) {
         if (!this._blocks[key]) {
@@ -579,7 +671,8 @@ class Indicator extends PanelMenu.Button {
         msg.request_headers.append('Authorization', `Bearer ${token}`);
         msg.request_headers.append('anthropic-beta', 'oauth-2025-04-20');
         msg.request_headers.append('Accept', 'application/json');
-        this._session.send_and_read_async(msg, GLib.PRIORITY_DEFAULT, null, (sess, res) => {
+        this._session.send_and_read_async(msg, GLib.PRIORITY_DEFAULT, this._cancel, (sess, res) => {
+            if (this._destroyed) return; // cancelled on disable: the labels are gone
             try {
                 const bytes = sess.send_and_read_finish(res);
                 let status;
@@ -705,42 +798,43 @@ class Indicator extends PanelMenu.Button {
     }
 
     destroy() {
+        this._destroyed = true;
         if (this._timer) { GLib.source_remove(this._timer); this._timer = null; }
-        this._sampler?.stop();
-        this._sampler = null;
         this._cancel.cancel();
         this._session?.abort();
+        this._session = null;
         super.destroy();
     }
 }
 
 const DBUS_IFACE = `<node><interface name="org.scottnelson.ClaudeUsage">
-  <method name="OpenMenu"/><method name="OpenMenuRaw"/><method name="CloseMenu"/><method name="Refresh"/>
+  <method name="OpenMenu"/><method name="OpenMenuRaw"/><method name="OpenPcMenu"/><method name="CloseMenu"/><method name="Refresh"/>
   <method name="Snap"><arg type="s" name="path" direction="in"/></method>
   <method name="Sys"><arg type="s" name="json" direction="in"/></method>
   <method name="Desktop"/>
 </interface></node>`;
 
 export default class ClaudeUsageExtension extends Extension {
-    OpenMenu() { this._indicator?._refresh(); this._indicator?.menu.open(true); }
-    // QA: open/close WITHOUT a refresh, to reproduce live timing (data applied while the menu is closed).
-    OpenMenuRaw() { this._indicator?.menu.open(true); }
-    CloseMenu() { this._indicator?.menu.close(true); }
-    Refresh() { this._indicator?._refresh(true); }
+    OpenMenu() { this._usage?._refresh(); this._usage?.menu.open(true); }
+    // QA: open WITHOUT a refresh, to reproduce live timing (data applied while the menu is closed).
+    OpenMenuRaw() { this._usage?.menu.open(true); }
+    OpenPcMenu() { this._pc?.menu.open(true); }
+    CloseMenu() { this._usage?.menu.close(true); this._pc?.menu.close(true); }
+    Refresh() { this._usage?._refresh(true); }
 
-    // QA: pin the PC figures, e.g. '{"cpu":97,"vram":98,"vramUsedGb":31.8,"top":"GPU memory · llama-server 21 GB"}'.
+    // QA: pin the PC figures, e.g. '{"cpu":97,"vram":98,"vramUsedGb":31.4,"procs":[["llama-server",21],["nemo",4.1]]}'.
     // An empty string goes back to the real readings.
     Sys(json) {
-        const ind = this._indicator;
-        if (!ind) return;
+        const pc = this._pc;
+        if (!pc) return;
         try {
-            ind._sysOverride = json ? JSON.parse(json) : null;
+            pc._sysOverride = json ? JSON.parse(json) : null;
         } catch (e) {
             console.warn(`[claude-usage] bad Sys json: ${e.message}`);
             return;
         }
-        ind._onSys(ind._sampler.state);
-        ind._refreshTop();
+        pc._onSys(this._sampler?.state ?? {});
+        pc._refreshProcs();
     }
 
     // QA: leave the overview a fresh headless shell starts in, so screenshots show the bar as it is in use.
@@ -762,17 +856,27 @@ export default class ClaudeUsageExtension extends Extension {
     }
 
     enable() {
-        console.log('[claude-usage] enable (glass build)');
+        console.log('[claude-usage] enable (glass build, two buttons)');
         this._dbus = Gio.DBusExportedObject.wrapJSObject(DBUS_IFACE, this);
         this._dbus.export(Gio.DBus.session, '/org/scottnelson/ClaudeUsage');
-        this._indicator = new Indicator(this.path);
-        // position 0 in the right box = leftmost of the right-hand indicators
-        Main.panel.addToStatusArea(this.uuid, this._indicator, 0, 'right');
+        this._usage = new UsageIndicator(this.path);
+        this._pc = new PcIndicator();
+        // position 0 in the right box = leftmost of the right-hand indicators; the PC button goes in last so it
+        // lands immediately left of the Claude button
+        Main.panel.addToStatusArea(this.uuid, this._usage, 0, 'right');
+        Main.panel.addToStatusArea(`${this.uuid}:pc`, this._pc, 0, 'right');
+        this._sampler = new SysSampler(s => this._pc?._onSys(s));
+        this._sampler.start();
     }
 
     disable() {
-        this._dbus?.unexport(); this._dbus = null;
-        this._indicator?.destroy();
-        this._indicator = null;
+        this._sampler?.stop();
+        this._sampler = null;
+        this._dbus?.unexport();
+        this._dbus = null;
+        this._pc?.destroy();
+        this._pc = null;
+        this._usage?.destroy();
+        this._usage = null;
     }
 }

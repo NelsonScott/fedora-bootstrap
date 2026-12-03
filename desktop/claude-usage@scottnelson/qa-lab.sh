@@ -2,7 +2,9 @@
 # Screenshots of this extension in a private headless gnome-shell. Nothing here touches the live desktop: own
 # runtime dir (a nested shell on the live one unmounts the Flatpak document portal), own D-Bus that can only start
 # dconf, own dconf, own extensions dir. The usage figures come from a fixture, so there is no network either.
-#   qa-lab.sh <out-dir> [fixture.json]        writes bar.png, card.png, hot-bar.png, hot-card.png, shell.log
+#   qa-lab.sh <out-dir> [fixture.json]   writes bar.png, card.png (usage card), pc-card.png (This PC card), the same
+#   three with PC figures pinned hot (hot-bar.png, hot-card.png, hot-pc-card.png), cycle-bar.png (after a
+#   disable/enable cycle) and shell.log
 set -u
 SRC=$(dirname "$(readlink -f "$0")")
 OUT=$(readlink -f "${1:?out dir}"); mkdir -p "$OUT"
@@ -47,10 +49,20 @@ call Desktop
 sleep 2
 call Snap "$OUT/bar.png"; sleep 1.5
 call OpenMenu; sleep 2.5; call Snap "$OUT/card.png"; sleep 1.5; call CloseMenu; sleep 1
-call Sys '{"cpu":97,"load":31.2,"mem":78,"gpu":53,"gpuTemp":61,"vram":98,"vramUsedGb":31.8,"vramTotalGb":31.8,"top":"GPU memory in GB · llama-server 21 · nemo 4.1 · chatterbox 3.6"}'
+call OpenPcMenu; sleep 2.5; call Snap "$OUT/pc-card.png"; sleep 1.5; call CloseMenu; sleep 1
+# the "maxed" set from the SplitPC design
+call Sys '{"cpu":97,"load":31.4,"mem":78,"memUsedGb":48.2,"memTotalGb":62.4,"gpu":99,"gpuTemp":83,"vram":98,"vramUsedGb":31.4,"vramTotalGb":31.8,"procs":[["llama-server",21.0],["nemo",4.1],["chatterbox",3.6]]}'
 sleep 1; call Snap "$OUT/hot-bar.png"; sleep 1.5
-call OpenMenuRaw; sleep 2.5; call Snap "$OUT/hot-card.png"; sleep 1.5; call CloseMenu
+call OpenMenuRaw; sleep 2.5; call Snap "$OUT/hot-card.png"; sleep 1.5; call CloseMenu; sleep 1
+call OpenPcMenu; sleep 2.5; call Snap "$OUT/hot-pc-card.png"; sleep 1.5; call CloseMenu
 call Sys ''; sleep 5
+# disable / enable inside the lab (its own dconf): disable must drop both buttons and the D-Bus object, cleanly
+OTHERS="'kiwi@kemma', 'kiwimenu@kemma', 'user-theme@gnome-shell-extensions.gcampax.github.com'"
+gsettings set org.gnome.shell enabled-extensions "[$OTHERS]"; sleep 3
+if gdbus call $D --method org.scottnelson.ClaudeUsage.Desktop >/dev/null 2>&1; then echo "disable: D-Bus object STILL exported"; else echo "disable: D-Bus object gone"; fi
+gsettings set org.gnome.shell enabled-extensions "['claude-usage@scottnelson', $OTHERS]"; sleep 5
+call Snap "$OUT/cycle-bar.png"; sleep 1.5
+echo "enable count: $(grep -c 'claude-usage\] enable' "$OUT/shell.log") (2 = enabled, disabled, enabled again)"
 kill "$SH" 2>/dev/null; wait "$SH" 2>/dev/null
 echo "JS errors: $(grep -c 'JS ERROR' "$OUT/shell.log")   warnings naming the extension: $(grep -c -i 'claude-usage.*\(error\|warn\)\|claude-usage@scottnelson' "$OUT/shell.log")"
 grep -A6 'JS ERROR' "$OUT/shell.log" | head -40
