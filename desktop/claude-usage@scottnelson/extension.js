@@ -12,7 +12,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 // "Glass" build, split (Dec 2026). Two buttons from one extension, each with its own dark see-through card:
-//   bar      [CPU 12%  MEM 55%  GPU 3%  VRAM 35%] [✳ 37%  W 37%]     (a PC figure glows red from 90%)
+//   bar      [PC ●] [✳ 37%  W 37%]      (PC shows only figures at 75%+ instead: amber, red glowing pill from 90%)
 //   PC card      This PC · alert when graphics memory is nearly full · 2x2 tiles · who holds graphics memory · disk
 //   usage card   Usage limits (big figure + wavy line per limit) · OpenRouter credits · claude.ai →
 // The Claude figures in the bar are unchanged from the "2d" build: session % and the tightest weekly %, as % USED.
@@ -29,8 +29,9 @@ const PC_HOT = 90, PC_WARM = 75;   // CPU / memory / GPU / VRAM: red glow, amber
 const CARD_WIDTH = 346;            // + the menu's 1px border = the design's 348px card
 const VERTICAL = Clutter.Orientation.VERTICAL;
 
+// Wavy lines: sky blue (#8ec5ff) while fine, amber from 75%, red from 90%.
 const WAVE_RGB = {
-    ok: [0.96, 0.94, 0.92], warn: [0.91, 0.63, 0.30], crit: [0.94, 0.45, 0.38], amber: [0.91, 0.63, 0.30],
+    ok: [0x8e / 255, 0xc5 / 255, 1], warn: [0.91, 0.63, 0.30], crit: [0.94, 0.45, 0.38],
 };
 
 function readCreds() {
@@ -53,7 +54,7 @@ function planName(creds) {
 
 function sevClass(pct) {
     if (pct >= 90) return 'crit';
-    if (pct >= 70) return 'warn';
+    if (pct >= 75) return 'warn';
     return 'ok';
 }
 
@@ -97,6 +98,31 @@ function procName(cmd) {
     return base;
 }
 
+// systemd unit -> the name Scott knows it by. Tested against the unit name in lower case.
+const UNIT_NAMES = [
+    [/^dictate\.service$/, 'Dictation'], [/^sous\.service$/, 'Sous voice'], [/^deskvoice\.service$/, 'Sequoia voice'],
+    [/^ollama/, 'Ollama'], [/comfy/, 'ComfyUI'], [/sunshine/, 'Sunshine'], [/gnome[.-]shell/, 'Desktop'],
+];
+
+// "sous.service" -> "Sous voice"; "app-gnome-org.mozilla.firefox-48213.scope" -> "Firefox";
+// "session-3.scope", "user@1000.service", "init.scope" -> null (no useful unit: keep the process name)
+function unitPlainName(unit) {
+    const u = String(unit ?? '').trim().replace(/\\x2d/g, '-');
+    if (!u) return null;
+    for (const [re, name] of UNIT_NAMES)
+        if (re.test(u.toLowerCase())) return name;
+    if (/^(session-.*\.scope|user@.*|init\.scope|user-runtime-dir@.*)$/.test(u) || !/\.(service|scope)$/.test(u)) return null;
+    let n = u.replace(/\.(service|scope)$/, '').replace(/@.*$/, '')
+        .replace(/^app-/, '').replace(/^(gnome|flatpak|systemd|kde)-/, '')
+        .replace(/-[0-9a-f]{8,}$/i, '').replace(/-\d+$/, '').replace(/-autostart$/, '');
+    if (/^[\w-]+(\.[\w-]+){2,}$/.test(n)) { // reverse-DNS app id: its last part, unless that is generic ("Client")
+        const parts = n.split('.');
+        n = parts.pop();
+        if (/^(client|desktop|app|application)$/i.test(n)) n = parts.pop();
+    }
+    return n ? n[0].toUpperCase() + n.slice(1) : null;
+}
+
 // Track + fill for a thin bar. The fill is sized inside vfunc_allocate from the REAL allocation box, never from
 // this.width: while the menu is closed an unallocated St.Widget reports its *natural* width, and sizing the fill
 // from that on every poll shrank the bars to nothing (Sep 15 2026 bug).
@@ -114,7 +140,7 @@ class BarTrack extends St.Widget {
 
     setFrac(frac, level = 'ok') {
         this._frac = frac;
-        this.fill.style_class = `cu-fill ${level}`;
+        this.fill.style_class = `cu-fill ${this.key ? `k-${this.key} ` : ''}${level}`;
         this.queue_relayout();
     }
 
@@ -132,10 +158,14 @@ class WaveLine extends St.DrawingArea {
         GObject.registerClass(this);
     }
 
-    _init() {
-        super._init({style_class: 'cu-wave', x_expand: true});
+    // small: the thinner line under a scoped limit (Fable weekly): 1.6 stroke, lower and shorter waves
+    _init(small = false) {
+        super._init({style_class: small ? 'cu-wave cu-wave-sm' : 'cu-wave', x_expand: true});
         this._frac = 0;
         this._sev = 'ok';
+        this._stroke = small ? 1.6 : 2;
+        this._amp = small ? 2.2 : 2.8;
+        this._len = small ? 12 : 15;
     }
 
     set(frac, sev) {
@@ -159,9 +189,9 @@ class WaveLine extends St.DrawingArea {
         }
         if (end > 3) {
             const [r, g, b] = WAVE_RGB[this._sev] ?? WAVE_RGB.ok;
-            const amp = Math.min(2.8, h / 2 - 1.5), len = 15;
+            const amp = Math.min(this._amp, h / 2 - 1.5), len = this._len;
             cr.setSourceRGBA(r, g, b, 1);
-            cr.setLineWidth(2);
+            cr.setLineWidth(this._stroke);
             cr.setLineCap(Cairo.LineCap.ROUND);
             cr.setLineJoin(Cairo.LineJoin.ROUND);
             cr.moveTo(1.5, mid);
@@ -176,7 +206,8 @@ class WaveLine extends St.DrawingArea {
 // One limit:   Weekly                              37% used
 //              Resets Fri 2:00 PM · in 1d 17h
 //              ~~~~~~~~~~~~~~~──────────────────────────────
-//              Fable weekly · 17% used
+//              Fable weekly                        17% used     (one small block per scoped limit)
+//              ~~~~~~───────────────────────────────────────
 class LimitBlock extends St.BoxLayout {
     static {
         GObject.registerClass(this);
@@ -196,13 +227,14 @@ class LimitBlock extends St.BoxLayout {
         top.add_child(this._value);
         top.add_child(this._unit);
         this._wave = new WaveLine();
-        this._notes = new St.BoxLayout({orientation: VERTICAL, style_class: 'cu-notes', visible: false});
+        this._subs = new St.BoxLayout({orientation: VERTICAL, style_class: 'cu-subs', visible: false});
         this.add_child(top);
         this.add_child(this._wave);
-        this.add_child(this._notes);
+        this.add_child(this._subs);
     }
 
-    set({title, sub = '', value, unit = '', frac = 0, sev = 'ok', notes = []}) {
+    // subs: [{title, pct}] scoped limits drawn small under this one
+    set({title, sub = '', value, unit = '', frac = 0, sev = 'ok', subs = []}) {
         this._title.text = title;
         this._sub.text = sub;
         this._sub.visible = !!sub;
@@ -210,10 +242,21 @@ class LimitBlock extends St.BoxLayout {
         this._value.style_class = `cu-big ${sev}`;
         this._unit.text = unit;
         this._wave.set(frac, sev);
-        this._notes.destroy_all_children();
-        for (const n of notes)
-            this._notes.add_child(new St.Label({text: n, style_class: 'cu-dim'}));
-        this._notes.visible = notes.length > 0;
+        this._subs.destroy_all_children();
+        for (const {title: t, pct} of subs) {
+            const s = sevClass(pct);
+            const box = new St.BoxLayout({orientation: VERTICAL, style_class: 'cu-sublimit', x_expand: true});
+            const row = new St.BoxLayout({x_expand: true});
+            row.add_child(new St.Label({text: t, style_class: 'cu-sub-title', x_expand: true, y_align: Clutter.ActorAlign.END}));
+            row.add_child(new St.Label({text: `${Math.round(pct)}%`, style_class: `cu-sub-val ${s}`, y_align: Clutter.ActorAlign.END}));
+            row.add_child(new St.Label({text: 'used', style_class: 'cu-sub-unit', y_align: Clutter.ActorAlign.END}));
+            const wave = new WaveLine(true);
+            wave.set(clampPct(pct) / 100, s);
+            box.add_child(row);
+            box.add_child(wave);
+            this._subs.add_child(box);
+        }
+        this._subs.visible = subs.length > 0;
     }
 }
 
@@ -361,11 +404,15 @@ class PcIndicator extends PanelMenu.Button {
         this._procs = [];
         this._cancel = new Gio.Cancellable();
 
-        // ---- bar: CPU 12%  MEM 55%  GPU 3%  VRAM 35% ----
+        // ---- bar: "PC ●" while all is well; only the figures at 75% or more when not (VRAM 98%) ----
         const sys = new St.BoxLayout({style_class: 'cu-sys', y_align: Clutter.ActorAlign.CENTER});
+        this._calm = new St.BoxLayout({style_class: 'cu-chip cu-calm', y_align: Clutter.ActorAlign.CENTER});
+        this._calm.add_child(new St.Label({text: 'PC', style_class: 'cu-chip-tag', y_align: Clutter.ActorAlign.CENTER}));
+        this._calm.add_child(new St.Widget({style_class: 'cu-pc-dot', y_align: Clutter.ActorAlign.CENTER}));
+        sys.add_child(this._calm);
         this._chips = {};
         for (const [key, tag] of PC_KEYS) {
-            const chip = new St.BoxLayout({style_class: 'cu-chip ok', y_align: Clutter.ActorAlign.CENTER, visible: key === 'cpu' || key === 'mem'});
+            const chip = new St.BoxLayout({style_class: 'cu-chip ok', y_align: Clutter.ActorAlign.CENTER, visible: false});
             chip.add_child(new St.Label({text: tag, style_class: 'cu-chip-tag', y_align: Clutter.ActorAlign.CENTER}));
             chip._val = new St.Label({text: '–', style_class: 'cu-chip-val', y_align: Clutter.ActorAlign.CENTER});
             chip.add_child(chip._val);
@@ -398,10 +445,12 @@ class PcIndicator extends PanelMenu.Button {
             const row = new St.BoxLayout({style_class: 'cu-grid-row', x_expand: true});
             row.layout_manager.homogeneous = true;
             for (const [key, , name] of PC_KEYS.slice(r * 2, r * 2 + 2)) {
-                const tile = new St.BoxLayout({orientation: VERTICAL, style_class: 'cu-ptile ok', x_expand: true});
+                // k-<key> gives the tile its own colour (name + bar); warn / crit win over it
+                const tile = new St.BoxLayout({orientation: VERTICAL, style_class: `cu-ptile k-${key} ok`, x_expand: true});
                 tile.add_child(new St.Label({text: name, style_class: 'cu-ptile-name'}));
                 tile._val = new St.Label({text: '–', style_class: 'cu-ptile-val'});
                 tile._bar = new BarTrack({style_class: 'cu-track', x_expand: true, clip_to_allocation: true});
+                tile._bar.key = key;
                 tile._sub = new St.Label({text: ' ', style_class: 'cu-ptile-sub'});
                 tile.add_child(tile._val);
                 tile.add_child(tile._bar);
@@ -459,19 +508,22 @@ class PcIndicator extends PanelMenu.Button {
             gpu: Number.isFinite(s.gpuTemp) ? `${Math.round(s.gpuTemp)} °C` : ' ',
             vram: Number.isFinite(s.vramUsedGb) ? `${s.vramUsedGb.toFixed(1)} of ${Math.round(s.vramTotalGb)} GB` : ' ',
         };
+        let hot = 0;
         for (const [key] of PC_KEYS) {
             const v = s[key], has = Number.isFinite(v);
             const level = pcLevel(v), text = has ? `${Math.round(clampPct(v))}%` : '–';
             const chip = this._chips[key], tile = this._tiles[key];
-            chip.visible = has || key === 'cpu' || key === 'mem';
+            chip.visible = level !== 'ok';
+            if (chip.visible) hot++;
             chip._val.text = text;
             chip.style_class = `cu-chip ${level}`;
-            tile.visible = chip.visible;
+            tile.visible = has || key === 'cpu' || key === 'mem';
             tile._val.text = text;
-            tile.style_class = `cu-ptile ${level}`;
+            tile.style_class = `cu-ptile k-${key} ${level}`;
             tile._bar.setFrac(clampPct(v) / 100, level);
             tile._sub.text = subs[key];
         }
+        this._calm.visible = hot === 0;
         this._rows[1].visible = this._tiles.gpu.visible || this._tiles.vram.visible;
 
         const full = Number.isFinite(s.vram) && s.vram >= PC_HOT;
@@ -481,33 +533,54 @@ class PcIndicator extends PanelMenu.Button {
         this._alert.visible = full;
     }
 
-    // Who holds the graphics memory, biggest first. Asked only when the card opens.
+    // Who holds the graphics memory, biggest first, by plain name (its systemd unit when it has one). Asked only
+    // when the card opens.
     _refreshProcs() {
         const pinned = this._sysOverride?.procs;
         if (pinned !== undefined) {
-            this._setProcs((pinned ?? []).map(([name, g]) => ({name, mb: g * 1024})));
+            // QA: [name, GB] or [name, GB, unit]; the unit goes through the same naming as a real one
+            this._setProcs((pinned ?? []).map(([name, g, unit]) => ({name: unitPlainName(unit) ?? name, mb: g * 1024})));
             return;
         }
         let proc;
         try {
             proc = Gio.Subprocess.new(
-                ['nvidia-smi', '--query-compute-apps=used_memory,name', '--format=csv,noheader,nounits'],
+                ['nvidia-smi', '--query-compute-apps=pid,used_memory,name', '--format=csv,noheader,nounits'],
                 Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
         } catch (e) {
             return; // no NVIDIA tools: the section stays hidden
         }
         proc.communicate_utf8_async(null, this._cancel, (p, res) => {
+            let rows;
             try {
                 const [, out] = p.communicate_utf8_finish(res);
-                const rows = String(out ?? '').trim().split('\n').map(l => {
-                    const i = l.indexOf(',');
-                    return {mb: parseFloat(l.slice(0, i)), name: procName(l.slice(i + 1))};
-                }).filter(r => Number.isFinite(r.mb) && r.mb >= 100);
-                this._setProcs(rows);
+                rows = String(out ?? '').trim().split('\n').map(l => {
+                    const [pid, mb, ...cmd] = l.split(',');
+                    return {pid: parseInt(pid, 10), mb: parseFloat(mb), name: procName(cmd.join(','))};
+                }).filter(r => Number.isFinite(r.mb) && r.mb >= 100).sort((a, b) => b.mb - a.mb).slice(0, 3);
             } catch (e) {
-                // cancelled on disable, or nvidia-smi failed this once: keep the last list
+                return; // cancelled on disable, or nvidia-smi failed this once: keep the last list
             }
+            this._nameByUnit(rows, () => this._setProcs(rows));
         });
+    }
+
+    // Reads /proc/<pid>/cgroup (async) for each row; the last path segment is the unit. Calls done() once.
+    _nameByUnit(rows, done) {
+        let left = rows.length;
+        if (!left) { done(); return; }
+        for (const r of rows) {
+            Gio.File.new_for_path(`/proc/${r.pid}/cgroup`).load_contents_async(this._cancel, (f, res) => {
+                try {
+                    const [, bytes] = f.load_contents_finish(res);
+                    const line = new TextDecoder().decode(bytes).split('\n').find(l => l.startsWith('0::')) ?? '';
+                    r.name = unitPlainName(line.trim().split('/').pop()) ?? r.name;
+                } catch (e) {
+                    // gone, not ours, or cancelled: keep the process name
+                }
+                if (--left === 0 && !this._cancel.is_cancelled()) done();
+            });
+        }
     }
 
     _setProcs(rows) {
@@ -719,10 +792,10 @@ class UsageIndicator extends PanelMenu.Button {
             const fetched = GLib.DateTime.new_from_unix_local(j.fetched_at).format('%-I:%M %p');
             this._orBlock.set({
                 title: 'Credits', sub: `of $${Math.round(total)} · checked ${fetched}`,
-                value: `$${left.toFixed(2)}`, unit: 'left', frac, sev: 'amber',
+                value: `$${left.toFixed(2)}`, unit: 'left', frac, sev: 'ok',
             });
         } catch (e) {
-            this._orBlock.set({title: 'Credits', sub: 'no recent data', value: '–', unit: '', frac: 0, sev: 'amber'});
+            this._orBlock.set({title: 'Credits', sub: 'no recent data', value: '–', unit: '', frac: 0, sev: 'ok'});
         }
     }
 
@@ -747,9 +820,9 @@ class UsageIndicator extends PanelMenu.Button {
                 if (data[k]) items.push({key: `scoped:${n}`, title: `${n} weekly`, weekly: true, scoped: true, pct: data[k].utilization, reset: data[k].resets_at});
         }
 
-        // Scoped weekly limits (Fable) ride as a line under the all-models weekly block when there is one.
+        // Scoped weekly limits (Fable) ride as small blocks under the all-models weekly block when there is one.
         const hasWeekly = items.some(it => it.key === 'weekly');
-        const notes = hasWeekly ? items.filter(it => it.scoped).map(it => `${it.title} · ${Math.round(it.pct)}% used`) : [];
+        const subs = hasWeekly ? items.filter(it => it.scoped).map(it => ({title: it.title, pct: it.pct})) : [];
         const shown = new Set();
         let session = null, tightestWeek = null;
         for (const it of items) {
@@ -759,7 +832,7 @@ class UsageIndicator extends PanelMenu.Button {
             shown.add(it.key);
             this._block(it.key).set({
                 title: it.title, sub: fmtReset(it.reset), value: `${Math.round(it.pct)}%`, unit: 'used',
-                frac: clampPct(it.pct) / 100, sev: sevClass(it.pct), notes: it.key === 'weekly' ? notes : [],
+                frac: clampPct(it.pct) / 100, sev: sevClass(it.pct), subs: it.key === 'weekly' ? subs : [],
             });
         }
         for (const key of Object.keys(this._blocks)) {
@@ -822,7 +895,8 @@ export default class ClaudeUsageExtension extends Extension {
     CloseMenu() { this._usage?.menu.close(true); this._pc?.menu.close(true); }
     Refresh() { this._usage?._refresh(true); }
 
-    // QA: pin the PC figures, e.g. '{"cpu":97,"vram":98,"vramUsedGb":31.4,"procs":[["llama-server",21],["nemo",4.1]]}'.
+    // QA: pin the PC figures, e.g. '{"cpu":97,"vram":98,"vramUsedGb":31.4,"procs":[["python",21,"ollama.service"],["nemo",4.1]]}'
+    // (a proc's optional third item is its systemd unit, named as a real one would be).
     // An empty string goes back to the real readings.
     Sys(json) {
         const pc = this._pc;

@@ -1,6 +1,7 @@
 /* "Glass" build, split (Dec 2026): two buttons, two dark see-through cards (This PC; Usage limits with a big
    figure and a wavy line per limit). St cannot blur what is behind a menu, so the glass is a 90% dark warm tint with a hairline border.
-   Palette: cream #f4f0ea · dim cream 55% · orange #e07a4f · amber #e8a04c · red #f0736a · teal #5fb3a1 */
+   Palette: cream #f4f0ea · dim cream 55% · orange #e07a4f · amber #e8a04c · red #f0736a · sky #8ec5ff (wavy lines)
+   · per-figure tiles: CPU sky, Memory #c3a6ff, GPU #8fd6a8, Graphics memory #f0936c */
 
 /* ---- bar (top panel) ---- */
 .claude-usage-box { spacing: 6px; }
@@ -13,8 +14,11 @@
 .claude-usage-crit  { color: #d96a5b; font-weight: 600; }
 .claude-usage-stale { color: #9a938a; }
 
-/* PC figures in the bar: quiet grey until one runs hot, then amber, then a red glowing pill */
+/* PC button in the bar: "PC ●" while all four are under 75%; otherwise only the figures at 75%+ (amber text, then
+   a red glowing pill from 90%) */
 .cu-sys { spacing: 2px; }
+.cu-calm { spacing: 5px; }
+.cu-pc-dot { width: 7px; height: 7px; border-radius: 4px; background-color: #8fbf8a; }
 .cu-chip { spacing: 4px; padding: 0 7px; margin: 5px 0; border-radius: 10px; }
 .cu-chip-tag { font-size: 10px; font-weight: 700; color: rgba(244,240,234,0.42); }
 .cu-chip-val { font-size: 12px; font-weight: 600; color: rgba(244,240,234,0.78); font-feature-settings: "tnum";
@@ -52,6 +56,13 @@
 .cu-ptile-sub { font-size: 11px; color: #a39d98; }
 .cu-track { height: 3px; border-radius: 2px; background-color: rgba(255,255,255,0.14); margin-top: 2px; }
 .cu-fill { height: 3px; border-radius: 2px; background-color: #cfc9c2; }
+/* a colour per figure (name + bar); the warn / crit rules below come later and win */
+.cu-ptile.k-cpu .cu-ptile-name { color: #8ec5ff; }   .cu-fill.k-cpu { background-color: #8ec5ff; }
+.cu-ptile.k-mem .cu-ptile-name { color: #c3a6ff; }   .cu-fill.k-mem { background-color: #c3a6ff; }
+.cu-ptile.k-gpu .cu-ptile-name { color: #8fd6a8; }   .cu-fill.k-gpu { background-color: #8fd6a8; }
+.cu-ptile.k-vram .cu-ptile-name { color: #f0936c; }  .cu-fill.k-vram { background-color: #f0936c; }
+.cu-ptile.warn .cu-ptile-name { color: #e8a04c; }
+.cu-ptile.crit .cu-ptile-name { color: #ff9d91; }
 .cu-fill.warn { background-color: #e8a04c; }
 .cu-fill.crit { background-color: #ff9d91; }
 .cu-ptile.warn .cu-ptile-val { color: #e8a04c; }
@@ -82,10 +93,17 @@
 .cu-big { font-size: 32px; font-weight: 300; color: #f4f0ea; font-feature-settings: "tnum"; }
 .cu-big.warn { color: #e8a04c; }
 .cu-big.crit { color: #f0736a; }
-.cu-big.amber { color: #f4f0ea; }
 .cu-unit { font-size: 11px; color: #a39d98; margin: 0 0 6px 4px; }
 .cu-wave { height: 12px; margin-top: 7px; }
-.cu-notes { spacing: 3px; margin-top: 7px; }
+/* a scoped limit (Fable weekly) under the Weekly line: label, 16px figure, thinner line */
+.cu-subs { spacing: 8px; margin-top: 9px; }
+.cu-sublimit { spacing: 0; }
+.cu-sub-title { font-size: 12px; font-weight: 600; color: #dcd6cf; margin-bottom: 2px; }
+.cu-sub-val { font-size: 16px; font-weight: 400; color: #f4f0ea; font-feature-settings: "tnum"; }
+.cu-sub-val.warn { color: #e8a04c; }
+.cu-sub-val.crit { color: #f0736a; }
+.cu-sub-unit { font-size: 11px; color: #a39d98; margin: 0 0 2px 4px; }
+.cu-wave-sm { height: 12px; margin-top: 4px; }
 
 /* footer */
 .cu-foot { spacing: 10px; }
@@ -98,6 +116,7 @@
 #panel.kiwi-panel-dark-text .claude-usage-label,
 #panel.kiwi-panel-dark-text .claude-usage-week { text-shadow: none; }
 #panel.kiwi-panel-dark-text .cu-chip-tag { color: rgba(0,0,0,0.5); }
+#panel.kiwi-panel-dark-text .cu-pc-dot { background-color: #4f8a49; }
 #panel.kiwi-panel-dark-text .cu-chip-val { color: rgba(0,0,0,0.8); }
 #panel.kiwi-panel-dark-text .cu-chip.crit .cu-chip-tag,
 #panel.kiwi-panel-dark-text .cu-chip.crit .cu-chip-val { color: #ffffff; }

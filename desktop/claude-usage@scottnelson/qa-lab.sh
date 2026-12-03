@@ -2,8 +2,9 @@
 # Screenshots of this extension in a private headless gnome-shell. Nothing here touches the live desktop: own
 # runtime dir (a nested shell on the live one unmounts the Flatpak document portal), own D-Bus that can only start
 # dconf, own dconf, own extensions dir. The usage figures come from a fixture, so there is no network either.
-#   qa-lab.sh <out-dir> [fixture.json]   writes bar.png, card.png (usage card), pc-card.png (This PC card), the same
-#   three with PC figures pinned hot (hot-bar.png, hot-card.png, hot-pc-card.png), cycle-bar.png (after a
+#   qa-lab.sh <out-dir> [fixture.json]   writes bar.png, card.png (usage card), pc-card.png (This PC card) with the
+#   real PC figures, warm-bar.png + warm-pc-card.png (memory pinned at 78%, the rest low), the same three as the
+#   first with PC figures pinned hot (hot-bar.png, hot-card.png, hot-pc-card.png), cycle-bar.png (after a
 #   disable/enable cycle) and shell.log
 set -u
 SRC=$(dirname "$(readlink -f "$0")")
@@ -50,8 +51,12 @@ sleep 2
 call Snap "$OUT/bar.png"; sleep 1.5
 call OpenMenu; sleep 2.5; call Snap "$OUT/card.png"; sleep 1.5; call CloseMenu; sleep 1
 call OpenPcMenu; sleep 2.5; call Snap "$OUT/pc-card.png"; sleep 1.5; call CloseMenu; sleep 1
-# the "maxed" set from the SplitPC design
-call Sys '{"cpu":97,"load":31.4,"mem":78,"memUsedGb":48.2,"memTotalGb":62.4,"gpu":99,"gpuTemp":83,"vram":98,"vramUsedGb":31.4,"vramTotalGb":31.8,"procs":[["llama-server",21.0],["nemo",4.1],["chatterbox",3.6]]}'
+# warm: one figure at 78%, the rest low (the bar shows one amber chip instead of "PC ●")
+call Sys '{"cpu":12,"load":1.8,"mem":78,"memUsedGb":48.7,"memTotalGb":62.4,"gpu":4,"gpuTemp":41,"vram":22,"vramUsedGb":7.0,"vramTotalGb":31.8}'
+sleep 1; call Snap "$OUT/warm-bar.png"; sleep 1.5
+call OpenPcMenu; sleep 2.5; call Snap "$OUT/warm-pc-card.png"; sleep 1.5; call CloseMenu; sleep 1
+# the "maxed" set from the SplitPC design; the third item of a proc is its systemd unit (named as a real one is)
+call Sys '{"cpu":97,"load":31.4,"mem":78,"memUsedGb":48.2,"memTotalGb":62.4,"gpu":99,"gpuTemp":83,"vram":98,"vramUsedGb":31.4,"vramTotalGb":31.8,"procs":[["python",21.0,"comfyui.service"],["python",4.1,"dictate.service"],["python",3.6,"session-2.scope"]]}'
 sleep 1; call Snap "$OUT/hot-bar.png"; sleep 1.5
 call OpenMenuRaw; sleep 2.5; call Snap "$OUT/hot-card.png"; sleep 1.5; call CloseMenu; sleep 1
 call OpenPcMenu; sleep 2.5; call Snap "$OUT/hot-pc-card.png"; sleep 1.5; call CloseMenu
