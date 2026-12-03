@@ -72,6 +72,7 @@
 .cu-ptile.crit .cu-ptile-val { color: #ff9d91; }
 .cu-sect { spacing: 7px; }
 .cu-sect-title { font-size: 12px; font-weight: 600; color: #cfc9c2; }
+.cu-caption { font-size: 11px; font-weight: 600; color: #a39d98; letter-spacing: 0.6px; }
 .cu-proc { spacing: 8px; }
 .cu-proc-name { font-size: 12px; color: #f4f0ea; }
 .cu-proc-gb { font-size: 12px; font-weight: 600; color: #f4f0ea; width: 56px; text-align: right; font-feature-settings: "tnum"; }

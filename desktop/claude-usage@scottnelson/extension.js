@@ -537,11 +537,11 @@ class PcIndicator extends PanelMenu.Button {
         }
         card.add_child(grid);
 
-        // Holding graphics memory: top three, GB right-aligned
+        // Who holds graphics memory (caption "VRAM"): top three, GB right-aligned
         this._procSep = new St.Widget({style_class: 'cu-hair', x_expand: true, visible: false});
         card.add_child(this._procSep);
         this._procBox = new St.BoxLayout({orientation: VERTICAL, style_class: 'cu-sect', visible: false});
-        this._procBox.add_child(new St.Label({text: 'Holding graphics memory', style_class: 'cu-sect-title'}));
+        this._procBox.add_child(new St.Label({text: 'VRAM', style_class: 'cu-caption'}));
         this._procRows = [];
         for (let i = 0; i < 3; i++) {
             const row = new St.BoxLayout({style_class: 'cu-proc', visible: false});
