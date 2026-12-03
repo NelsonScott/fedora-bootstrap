@@ -22,7 +22,13 @@ const POLL_SECONDS = 120;
 const SYS_SECONDS = 4;
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
 const CREDS_PATH = GLib.build_filenamev([GLib.get_home_dir(), '.claude', '.credentials.json']);
-const OR_CACHE_PATH = GLib.build_filenamev([GLib.get_home_dir(), '.cache', 'openrouter-usage.json']);
+// QA: CLAUDE_USAGE_OR_FIXTURE replaces the OpenRouter cache file
+const OR_CACHE_PATH = GLib.getenv('CLAUDE_USAGE_OR_FIXTURE') ||
+    GLib.build_filenamev([GLib.get_home_dir(), '.cache', 'openrouter-usage.json']);
+// The last good usage response, so a rate limit (or a login during one) still shows figures. Under XDG_CACHE_HOME,
+// which the lab points at its own dir.
+const LAST_PATH = GLib.build_filenamev([GLib.get_user_cache_dir(), 'claude-usage-last.json']);
+const OR_WARN_USD = 5, OR_CRIT_USD = 1; // OpenRouter balance: amber under $5, red under $1
 const OR_STALE_SECONDS = 2 * 3600; // written every 30 min by openrouter-usage.timer
 const WEEK_HOT_PCT = 80;           // weekly figure in the bar goes warm red from here
 const PC_HOT = 90, PC_WARM = 75;   // CPU / memory / GPU / VRAM: red glow, amber
@@ -81,6 +87,64 @@ function fmtReset(iso) {
     const when = mins < 24 * 60 ? local.format('%-I:%M %p') : local.format('%a %-I:%M %p');
     return `Resets ${when} · in ${left}`;
 }
+
+// unix secs -> "10:04 AM" today, "Tue 10:04 AM" on another day
+function fmtClock(unix) {
+    const t = GLib.DateTime.new_from_unix_local(unix);
+    const same = t.format('%F') === GLib.DateTime.new_now_local().format('%F');
+    return t.format(same ? '%-I:%M %p' : '%a %-I:%M %p');
+}
+
+function isoToUnix(iso) {
+    const t = iso ? GLib.DateTime.new_from_iso8601(iso, null) : null;
+    return t ? t.to_unix() : NaN;
+}
+
+// {response, saved_at} from LAST_PATH, or null
+function loadLast() {
+    try {
+        const [ok, bytes] = GLib.file_get_contents(LAST_PATH);
+        const j = ok ? JSON.parse(new TextDecoder().decode(bytes)) : null;
+        return j && typeof j.response === 'object' && Number.isFinite(j.saved_at) ? {data: j.response, at: j.saved_at} : null;
+    } catch (e) {
+        return null; // none yet, or unreadable
+    }
+}
+
+function saveLast(last) {
+    try {
+        GLib.mkdir_with_parents(GLib.path_get_dirname(LAST_PATH), 0o700);
+        GLib.file_set_contents_full(LAST_PATH, JSON.stringify({saved_at: last.at, response: last.data}),
+            GLib.FileSetContentsFlags.CONSISTENT, 0o600);
+    } catch (e) {
+        console.warn(`[claude-usage] could not save the last response: ${e.message}`);
+    }
+}
+
+// API response -> [{key, title, weekly, scoped, pct, reset}]
+function parseLimits(data) {
+    const items = [];
+    if (Array.isArray(data?.limits) && data.limits.length) {
+        for (const l of data.limits) {
+            let key, title, weekly = false, scoped = false;
+            if (l.kind === 'session') { key = 'session'; title = 'Session'; }
+            else if (l.kind === 'weekly_all') { key = 'weekly'; title = 'Weekly'; weekly = true; }
+            else if (l.kind === 'weekly_scoped') {
+                const name = l.scope?.model?.display_name ?? l.scope?.surface ?? 'scoped';
+                key = `scoped:${name}`; title = `${name} weekly`; weekly = true; scoped = true;
+            } else { key = l.kind; title = l.kind; }
+            items.push({key, title, weekly, scoped, pct: l.percent ?? 0, reset: l.resets_at});
+        }
+    } else if (data) {
+        if (data.five_hour) items.push({key: 'session', title: 'Session', weekly: false, pct: data.five_hour.utilization, reset: data.five_hour.resets_at});
+        if (data.seven_day) items.push({key: 'weekly', title: 'Weekly', weekly: true, pct: data.seven_day.utilization, reset: data.seven_day.resets_at});
+        for (const [k, n] of [['seven_day_opus', 'Opus'], ['seven_day_sonnet', 'Sonnet']])
+            if (data[k]) items.push({key: `scoped:${n}`, title: `${n} weekly`, weekly: true, scoped: true, pct: data[k].utilization, reset: data[k].resets_at});
+    }
+    return items;
+}
+
+const RESET_SINCE = 'reset since last check';
 
 // "/home/x/projects/chatterbox/.venv/bin/python" -> "chatterbox"; ".../llama-server --model ..." -> "llama-server"
 function procName(cmd) {
@@ -233,27 +297,37 @@ class LimitBlock extends St.BoxLayout {
         this.add_child(this._subs);
     }
 
-    // subs: [{title, pct}] scoped limits drawn small under this one
-    set({title, sub = '', value, unit = '', frac = 0, sev = 'ok', subs = []}) {
+    // subs: [{title, pct, past}] scoped limits drawn small under this one. past: its reset time has gone by since
+    // the response was fetched, so the old figure is not current: "reset since last check" replaces figure and line.
+    // wave: false for a figure that is not a share of anything (OpenRouter balance).
+    set({title, sub = '', value, unit = '', frac = 0, sev = 'ok', subs = [], past = false, wave = true}) {
         this._title.text = title;
         this._sub.text = sub;
         this._sub.visible = !!sub;
-        this._value.text = value;
-        this._value.style_class = `cu-big ${sev}`;
+        this._value.text = past ? RESET_SINCE : value;
+        this._value.style_class = past ? 'cu-reset-note' : `cu-big ${sev}`;
         this._unit.text = unit;
+        this._unit.visible = !past && !!unit;
         this._wave.set(frac, sev);
+        this._wave.visible = wave && !past;
         this._subs.destroy_all_children();
-        for (const {title: t, pct} of subs) {
+        for (const {title: t, pct, past: gone} of subs) {
             const s = sevClass(pct);
             const box = new St.BoxLayout({orientation: VERTICAL, style_class: 'cu-sublimit', x_expand: true});
             const row = new St.BoxLayout({x_expand: true});
             row.add_child(new St.Label({text: t, style_class: 'cu-sub-title', x_expand: true, y_align: Clutter.ActorAlign.END}));
-            row.add_child(new St.Label({text: `${Math.round(pct)}%`, style_class: `cu-sub-val ${s}`, y_align: Clutter.ActorAlign.END}));
-            row.add_child(new St.Label({text: 'used', style_class: 'cu-sub-unit', y_align: Clutter.ActorAlign.END}));
-            const wave = new WaveLine(true);
-            wave.set(clampPct(pct) / 100, s);
+            if (gone) {
+                row.add_child(new St.Label({text: RESET_SINCE, style_class: 'cu-sub-unit', y_align: Clutter.ActorAlign.END}));
+            } else {
+                row.add_child(new St.Label({text: `${Math.round(pct)}%`, style_class: `cu-sub-val ${s}`, y_align: Clutter.ActorAlign.END}));
+                row.add_child(new St.Label({text: 'used', style_class: 'cu-sub-unit', y_align: Clutter.ActorAlign.END}));
+            }
             box.add_child(row);
-            box.add_child(wave);
+            if (!gone) {
+                const line = new WaveLine(true);
+                line.set(clampPct(pct) / 100, s);
+                box.add_child(line);
+            }
             this._subs.add_child(box);
         }
         this._subs.visible = subs.length > 0;
@@ -664,6 +738,8 @@ class UsageIndicator extends PanelMenu.Button {
         this._blocks = {};
         this._limitsBox = new St.BoxLayout({orientation: VERTICAL, style_class: 'cu-limits'});
         card.add_child(this._limitsBox);
+        this._empty = new St.Label({text: 'No usage figures yet', style_class: 'cu-empty', visible: false});
+        card.add_child(this._empty);
 
         card.add_child(new St.Widget({style_class: 'cu-sep', x_expand: true}));
 
@@ -687,13 +763,15 @@ class UsageIndicator extends PanelMenu.Button {
         card.add_child(foot);
 
         this.menu.connect('open-state-changed', (m, open) => {
-            if (open) this._showAge();
+            if (open) this._render(); // ages and reset times move on while the card is closed
         });
 
         this._session = new Soup.Session({timeout: 20});
         this._cancel = new Gio.Cancellable();
-        this._lastOk = null;
-        this._backoffUntil = 0; // unix secs; set from a 429's Retry-After
+        this._last = loadLast();  // {data, at}: the last good response and when it came (unix secs)
+        this._fail = null;        // footer text while the last fetch failed (rate limit, HTTP error, ...)
+        this._backoffUntil = 0;   // unix secs; set from a 429's Retry-After
+        this._render();
         this._refresh();
         this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, POLL_SECONDS, () => {
             this._refresh();
@@ -709,35 +787,33 @@ class UsageIndicator extends PanelMenu.Button {
         return this._blocks[key];
     }
 
-    _showAge() {
-        if (!this._lastOk) return;
-        const mins = Math.round(GLib.DateTime.new_now_local().difference(this._lastOk) / 60e6);
-        this._status.text = mins < 1 ? 'Updated just now' : `Updated ${mins} min ago`;
-    }
-
     // force=true (refresh button / D-Bus) ignores a pending Retry-After backoff.
     _refresh(force = false) {
         this._refreshOpenRouter();
         const nowSecs = GLib.DateTime.new_now_local().to_unix();
         if (!force && nowSecs < this._backoffUntil) {
             const at = GLib.DateTime.new_from_unix_local(this._backoffUntil).format('%-I:%M %p');
-            this._error.text = `Rate-limited · retrying ${at}`;
+            this._fail = `Rate-limited · retrying ${at}`;
+            this._render();
             return;
         }
-        // QA/demo: CLAUDE_USAGE_FIXTURE=/path/to/usage.json replaces the network call
+        // QA/demo: CLAUDE_USAGE_FIXTURE=/path/to/usage.json replaces the network call. A fixture of
+        // {"status": 429, "retry_after": 1800} answers as the API does when it rate-limits.
         const fixture = GLib.getenv('CLAUDE_USAGE_FIXTURE');
         if (fixture) {
             try {
                 const [, bytes] = GLib.file_get_contents(fixture);
-                this._apply(JSON.parse(new TextDecoder().decode(bytes)));
+                const j = JSON.parse(new TextDecoder().decode(bytes));
+                if (Number.isFinite(j.status) && j.status !== 200) this._onStatus(j.status, j.retry_after);
+                else this._onGood(j);
             } catch (e) {
-                this._setError('fixture', `Fixture error: ${e.message}`);
+                this._onFail(`Fixture error: ${e.message}`);
             }
             return;
         }
         const token = readCreds()?.accessToken;
         if (!token) {
-            this._setError('no token', 'No Claude Code credentials found');
+            this._onFail('No Claude Code credentials found');
             return;
         }
         const msg = Soup.Message.new('GET', USAGE_URL);
@@ -756,28 +832,48 @@ class UsageIndicator extends PanelMenu.Button {
                     const m = String(e.message ?? '').match(/\d{3}/);
                     status = m ? Number(m[0]) : 0;
                 }
-                if (status === 429) {
-                    // Honour Retry-After (seconds); polling through it just extends the penalty.
-                    const ra = parseInt(msg.response_headers.get_one('retry-after') ?? '', 10);
-                    const wait = Number.isFinite(ra) && ra > 0 ? ra + 15 : 10 * 60;
-                    this._backoffUntil = GLib.DateTime.new_now_local().to_unix() + wait;
-                    const at = GLib.DateTime.new_from_unix_local(this._backoffUntil).format('%-I:%M %p');
-                    this._setError('429', `Rate-limited · retrying ${at}`);
-                    return;
-                }
                 if (status !== 200) {
-                    this._setError(`HTTP ${status}`, `API error ${status} · run claude to refresh the token`);
+                    this._onStatus(status, parseInt(msg.response_headers.get_one('retry-after') ?? '', 10));
                     return;
                 }
-                this._apply(JSON.parse(new TextDecoder().decode(bytes.get_data())));
+                this._onGood(JSON.parse(new TextDecoder().decode(bytes.get_data())));
             } catch (e) {
-                this._setError('err', `Error: ${e.message}`);
+                this._onFail(`Error: ${e.message}`);
             }
         });
     }
 
+    _onStatus(status, retryAfter) {
+        if (status === 429) {
+            // Honour Retry-After (seconds); polling through it just extends the penalty.
+            const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter + 15 : 10 * 60;
+            this._backoffUntil = GLib.DateTime.new_now_local().to_unix() + wait;
+            const at = GLib.DateTime.new_from_unix_local(this._backoffUntil).format('%-I:%M %p');
+            console.log(`[claude-usage] rate-limited, retrying ${at}`);
+            this._fail = `Rate-limited · retrying ${at}`;
+            this._render();
+            return;
+        }
+        this._onFail(status === 401 || status === 403 ? `API error ${status} · run claude to refresh the token` : `API error ${status}`);
+    }
+
+    // A fetch failed: the figures stay as they were (the last good response), only the header and footer change.
+    _onFail(text) {
+        console.warn(`[claude-usage] ${text}`);
+        this._fail = text;
+        this._render();
+    }
+
+    _onGood(data) {
+        this._last = {data, at: GLib.DateTime.new_now_local().to_unix()};
+        saveLast(this._last);
+        this._fail = null;
+        this._render();
+    }
+
     // OpenRouter credits come from a local cache file written by openrouter-usage.timer (systemd --user): no
-    // network and no keys in GJS. Shown as what is LEFT; the line is the share that is left.
+    // network and no keys in GJS. Only the balance that is left: total_credits is everything ever bought, not a
+    // budget, so there is no "of $X" and no line. Amber under $5, red under $1.
     _refreshOpenRouter() {
         try {
             const [ok, bytes] = GLib.file_get_contents(OR_CACHE_PATH);
@@ -788,50 +884,56 @@ class UsageIndicator extends PanelMenu.Button {
             if (age > OR_STALE_SECONDS || !Number.isFinite(used) || !Number.isFinite(total))
                 throw new Error('stale');
             const left = Math.max(0, total - used);
-            const frac = total > 0 ? left / total : 0;
-            const fetched = GLib.DateTime.new_from_unix_local(j.fetched_at).format('%-I:%M %p');
+            const sev = left < OR_CRIT_USD ? 'crit' : left < OR_WARN_USD ? 'warn' : 'ok';
             this._orBlock.set({
-                title: 'Credits', sub: `of $${Math.round(total)} · checked ${fetched}`,
-                value: `$${left.toFixed(2)}`, unit: 'left', frac, sev: 'ok',
+                title: 'Credits', sub: `checked ${fmtClock(j.fetched_at)}`,
+                value: `$${left.toFixed(2)}`, unit: 'left', sev, wave: false,
             });
         } catch (e) {
-            this._orBlock.set({title: 'Credits', sub: 'no recent data', value: '–', unit: '', frac: 0, sev: 'ok'});
+            this._orBlock.set({title: 'Credits', sub: 'no recent data', value: '–', unit: '', wave: false});
         }
     }
 
-    _apply(data) {
-        // Prefer the structured limits[] array; fall back to legacy fields.
-        const items = [];
-        if (Array.isArray(data.limits) && data.limits.length) {
-            for (const l of data.limits) {
-                let key, title, weekly = false, scoped = false;
-                if (l.kind === 'session') { key = 'session'; title = 'Session'; }
-                else if (l.kind === 'weekly_all') { key = 'weekly'; title = 'Weekly'; weekly = true; }
-                else if (l.kind === 'weekly_scoped') {
-                    const name = l.scope?.model?.display_name ?? l.scope?.surface ?? 'scoped';
-                    key = `scoped:${name}`; title = `${name} weekly`; weekly = true; scoped = true;
-                } else { key = l.kind; title = l.kind; }
-                items.push({key, title, weekly, scoped, pct: l.percent ?? 0, reset: l.resets_at});
-            }
-        } else {
-            if (data.five_hour) items.push({key: 'session', title: 'Session', weekly: false, pct: data.five_hour.utilization, reset: data.five_hour.resets_at});
-            if (data.seven_day) items.push({key: 'weekly', title: 'Weekly', weekly: true, pct: data.seven_day.utilization, reset: data.seven_day.resets_at});
-            for (const [k, n] of [['seven_day_opus', 'Opus'], ['seven_day_sonnet', 'Sonnet']])
-                if (data[k]) items.push({key: `scoped:${n}`, title: `${n} weekly`, weekly: true, scoped: true, pct: data[k].utilization, reset: data[k].resets_at});
+    // Bar and card from the last good response (this._last) and the state of the last fetch (this._fail).
+    _render() {
+        if (this._destroyed) return;
+        const now = GLib.DateTime.new_now_local().to_unix();
+        this._error.text = this._fail ?? '';
+        this._claudeRow.setChip(planName(readCreds()));
+
+        if (!this._last) {
+            // nothing fetched yet, nothing saved: never a status code as the figure
+            this._label.text = '…';
+            this._label.style_class = 'claude-usage-label claude-usage-stale';
+            this._week.visible = false;
+            for (const key of Object.keys(this._blocks)) this._blocks[key].destroy();
+            this._blocks = {};
+            this._empty.visible = true;
+            this._status.text = '';
+            return;
         }
+        this._empty.visible = false;
+
+        // A limit whose reset time came after the response was fetched and has now gone by: its figure is old.
+        const {data, at} = this._last;
+        const items = parseLimits(data).map(it => {
+            const r = isoToUnix(it.reset);
+            return {...it, past: r > at && r <= now};
+        });
 
         // Scoped weekly limits (Fable) ride as small blocks under the all-models weekly block when there is one.
         const hasWeekly = items.some(it => it.key === 'weekly');
-        const subs = hasWeekly ? items.filter(it => it.scoped).map(it => ({title: it.title, pct: it.pct})) : [];
+        const subs = hasWeekly ? items.filter(it => it.scoped).map(it => ({title: it.title, pct: it.pct, past: it.past})) : [];
         const shown = new Set();
         let session = null, tightestWeek = null;
         for (const it of items) {
-            if (it.key === 'session') session = it.pct;
-            else if (it.weekly && (tightestWeek === null || it.pct > tightestWeek)) tightestWeek = it.pct;
+            if (it.key === 'session') session = it;
+            else if (it.weekly && !it.past && (tightestWeek === null || it.pct > tightestWeek)) tightestWeek = it.pct;
             if (it.scoped && hasWeekly) continue;
             shown.add(it.key);
+            const sub = it.past ? `Reset ${fmtClock(isoToUnix(it.reset))}` : fmtReset(it.reset);
             this._block(it.key).set({
-                title: it.title, sub: fmtReset(it.reset), value: `${Math.round(it.pct)}%`, unit: 'used',
+                title: it.title, sub, value: `${Math.round(it.pct)}%`, unit: 'used', past: it.past,
                 frac: clampPct(it.pct) / 100, sev: sevClass(it.pct), subs: it.key === 'weekly' ? subs : [],
             });
         }
@@ -840,13 +942,17 @@ class UsageIndicator extends PanelMenu.Button {
             this._blocks[key].destroy();
             delete this._blocks[key];
         }
-        this._claudeRow.setChip(planName(readCreds()));
 
-        // bar: session % + tightest weekly; nothing about OpenRouter up here
-        const sessPct = session ?? (items[0]?.pct ?? 0);
-        this._label.text = `${Math.round(sessPct)}%`;
-        const sev = sevClass(sessPct);
-        this._label.style_class = 'claude-usage-label' + (sev === 'ok' ? '' : ` claude-usage-${sev}`);
+        // bar: session % + tightest weekly; a limit that has reset since shows '–', not its old figure
+        const first = session ?? items[0];
+        if (first && !first.past) {
+            this._label.text = `${Math.round(first.pct)}%`;
+            const sev = sevClass(first.pct);
+            this._label.style_class = 'claude-usage-label' + (sev === 'ok' ? '' : ` claude-usage-${sev}`);
+        } else {
+            this._label.text = '–';
+            this._label.style_class = 'claude-usage-label claude-usage-stale';
+        }
         if (tightestWeek !== null) {
             this._week.text = `W ${Math.round(tightestWeek)}%`;
             this._week.style_class = 'claude-usage-week' + (tightestWeek >= WEEK_HOT_PCT ? ' claude-usage-crit' : '');
@@ -854,20 +960,14 @@ class UsageIndicator extends PanelMenu.Button {
         } else {
             this._week.visible = false;
         }
-        console.log(`[claude-usage] ${this._label.text} ${this._week.visible ? this._week.text : ''}`.trim());
 
-        this._lastOk = GLib.DateTime.new_now_local();
-        this._error.text = '';
-        this._showAge();
-    }
-
-    _setError(short, long) {
-        console.warn(`[claude-usage] ${long}`);
-        this._label.style_class = 'claude-usage-label claude-usage-stale';
-        this._week.style_class = 'claude-usage-week claude-usage-stale';
-        if (!this._lastOk) this._label.text = short;
-        this._error.text = long;
-        this._status.text = this._lastOk ? `Last ok ${this._lastOk.format('%-I:%M %p')}` : '';
+        // header: how fresh the figures are
+        if (this._fail) {
+            this._status.text = `As of ${fmtClock(at)}`;
+        } else {
+            const mins = Math.round((now - at) / 60);
+            this._status.text = mins < 1 ? 'Updated just now' : `Updated ${mins} min ago`;
+        }
     }
 
     destroy() {

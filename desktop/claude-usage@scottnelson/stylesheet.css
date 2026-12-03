@@ -96,6 +96,10 @@
 .cu-big.crit { color: #f0736a; }
 .cu-unit { font-size: 11px; color: #a39d98; margin: 0 0 6px 4px; }
 .cu-wave { height: 12px; margin-top: 7px; }
+/* a limit whose reset time has gone by since the saved response: this note in place of the figure and line */
+.cu-reset-note { font-size: 13px; font-style: italic; color: #a39d98; margin: 0 0 3px 0; }
+/* no response yet and none saved */
+.cu-empty { font-size: 13px; color: #a39d98; margin-top: 12px; }
 /* a scoped limit (Fable weekly) under the Weekly line: label, 16px figure, thinner line */
 .cu-subs { spacing: 8px; margin-top: 9px; }
 .cu-sublimit { spacing: 0; }
