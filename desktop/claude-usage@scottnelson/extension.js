@@ -407,7 +407,7 @@ class PcIndicator extends PanelMenu.Button {
         // ---- bar: "PC ●" while all is well; only the figures at 75% or more when not (VRAM 98%) ----
         const sys = new St.BoxLayout({style_class: 'cu-sys', y_align: Clutter.ActorAlign.CENTER});
         this._calm = new St.BoxLayout({style_class: 'cu-chip cu-calm', y_align: Clutter.ActorAlign.CENTER});
-        this._calm.add_child(new St.Label({text: 'PC', style_class: 'cu-chip-tag', y_align: Clutter.ActorAlign.CENTER}));
+        this._calm.add_child(new St.Label({text: 'PC', style_class: 'cu-chip-tag cu-pc-tag', y_align: Clutter.ActorAlign.CENTER}));
         this._calm.add_child(new St.Widget({style_class: 'cu-pc-dot', y_align: Clutter.ActorAlign.CENTER}));
         sys.add_child(this._calm);
         this._chips = {};
