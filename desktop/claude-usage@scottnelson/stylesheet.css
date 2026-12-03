@@ -1,10 +1,8 @@
-/* Layout "2d" from the Claude Design project "Open Router widget design"
-   (Menu Bar Widget.dc.html): grouped Claude / OpenRouter sections, 4px bars,
-   sub-text beside the bar, one-line footer, OpenRouter shown as "$ left".
-   Palette: cream #f4f0ea · muted #9a948c · orange #e07a4f · amber #e8a04c
-            teal #5fb3a1 · red #d96a5b · track #454548 · surface #2e2e30 */
+/* "Glass" build, split (Dec 2026): two buttons, two dark see-through cards (This PC; Usage limits with a big
+   figure and a wavy line per limit). St cannot blur what is behind a menu, so the glass is a 90% dark warm tint with a hairline border.
+   Palette: cream #f4f0ea · dim cream 55% · orange #e07a4f · amber #e8a04c · red #f0736a · teal #5fb3a1 */
 
-/* ---- panel (top bar) ---- */
+/* ---- bar (top panel) ---- */
 .claude-usage-box { spacing: 6px; }
 .claude-usage-icon { icon-size: 16px; padding: 0; margin-right: 1px; color: #e07a4f; }
 .claude-usage-label { font-size: 14px; font-weight: 600; color: #f4e8d8; font-feature-settings: "tnum";
@@ -15,43 +13,91 @@
 .claude-usage-crit  { color: #d96a5b; font-weight: 600; }
 .claude-usage-stale { color: #9a938a; }
 
-/* ---- dropdown surface ---- */
-.claude-usage-menu .popup-menu-content { background-color: #2e2e30; border-radius: 18px; padding: 14px 0 8px; }
-.claude-usage-menu .popup-separator-menu-item { margin: 6px 20px 8px; }
-.claude-usage-menu .popup-separator-menu-item .popup-separator-menu-item-separator { background-color: #454548; height: 1px; margin: 0; }
+/* PC figures in the bar: quiet grey until one runs hot, then amber, then a red glowing pill */
+.cu-sys { spacing: 2px; }
+.cu-chip { spacing: 4px; padding: 0 7px; margin: 5px 0; border-radius: 10px; }
+.cu-chip-tag { font-size: 10px; font-weight: 700; color: rgba(244,240,234,0.42); }
+.cu-chip-val { font-size: 12px; font-weight: 600; color: rgba(244,240,234,0.78); font-feature-settings: "tnum";
+               min-width: 2.5em; text-align: right; }
+.cu-chip.warn .cu-chip-val { color: #e8a04c; }
+.cu-chip.crit { background-color: rgba(222,62,48,0.42); box-shadow: 0 0 9px 1px rgba(255,78,58,0.85); }
+.cu-chip.crit .cu-chip-tag { color: rgba(255,226,220,0.85); }
+.cu-chip.crit .cu-chip-val { color: #ffffff; }
 
-/* section header: "CLAUDE" / "OPENROUTER" */
-.claude-usage-hdr { padding: 4px 20px 2px; }
-.claude-usage-hdr-text { font-size: 11px; font-weight: 600; color: #9a948c; }
+/* ---- cards (both menus) ---- */
+.claude-usage-menu .popup-menu-content { background-color: rgba(31,26,27,0.90); border: 1px solid rgba(255,255,255,0.10);
+                                         border-radius: 22px; padding: 0; }
+.cu-card { padding: 18px 21px 12px; }
+.cu-head { spacing: 8px; }
+.cu-title { font-size: 16px; font-weight: 500; color: #f4f0ea; }
+.cu-dim { font-size: 11px; color: #a39d98; }
+.cu-dim.warn { color: #e8a04c; }
+.cu-dim.crit { color: #f0736a; }
+.cu-sep { height: 1px; background-color: rgba(255,255,255,0.10); margin: 14px 0 12px; }
+.cu-hair { height: 1px; background-color: rgba(255,255,255,0.10); }
+.cu-iconbtn { width: 26px; height: 26px; border-radius: 13px; color: #cfc9c2; background-color: rgba(255,255,255,0.08); }
+.cu-iconbtn:hover, .cu-iconbtn:focus { color: #ffffff; background-color: rgba(255,255,255,0.16); }
 
-/* rows */
-.claude-usage-row { padding: 8px 20px 10px; min-width: 300px; }
-.claude-usage-rowbox { spacing: 6px; }
-.claude-usage-name  { font-size: 14px; font-weight: 600; color: #f4f0ea; }
-.claude-usage-value { font-size: 15px; font-weight: 700; color: #f4f0ea; font-feature-settings: "tnum"; }
-.claude-usage-value-amber { color: #e8a04c; }
-.claude-usage-value-suffix { font-size: 12px; font-weight: 500; color: #9a948c; margin-left: 4px; }
-.claude-usage-barline { spacing: 10px; }
-.claude-usage-bar-bg { background-color: #454548; border-radius: 2px; height: 4px; min-width: 0; }
-.claude-usage-bar-ok    { background-color: #5fb3a1; border-radius: 2px; height: 4px; }
-.claude-usage-bar-warn  { background-color: #e8a04c; border-radius: 2px; height: 4px; }
-.claude-usage-bar-crit  { background-color: #d96a5b; border-radius: 2px; height: 4px; }
-.claude-usage-bar-amber { background-color: #e8a04c; border-radius: 2px; height: 4px; }
-.claude-usage-sub { font-size: 11px; color: #9a948c; }
+/* ---- This PC card (SplitPC design) ---- */
+.cu-pc-card { padding: 18px 21px 16px; spacing: 14px; }
+.cu-alert { spacing: 9px; padding: 9px 11px; border-radius: 12px; background-color: rgba(245,133,120,0.16);
+            border: 1px solid rgba(245,133,120,0.45); }
+.cu-alert-icon { icon-size: 15px; color: #f58578; margin-top: 1px; }
+.cu-alert-text { font-size: 12px; color: #ffd9d3; }
+.cu-grid, .cu-grid-row { spacing: 10px; }
+.cu-ptile { spacing: 5px; padding: 11px 12px 12px; border-radius: 14px; background-color: rgba(255,255,255,0.05);
+            border: 1px solid rgba(255,255,255,0.07); }
+.cu-ptile-name { font-size: 12px; font-weight: 600; color: #cfc9c2; }
+.cu-ptile-val { font-size: 28px; font-weight: 300; color: #f4f0ea; font-feature-settings: "tnum"; }
+.cu-ptile-sub { font-size: 11px; color: #a39d98; }
+.cu-track { height: 3px; border-radius: 2px; background-color: rgba(255,255,255,0.14); margin-top: 2px; }
+.cu-fill { height: 3px; border-radius: 2px; background-color: #cfc9c2; }
+.cu-fill.warn { background-color: #e8a04c; }
+.cu-fill.crit { background-color: #ff9d91; }
+.cu-ptile.warn .cu-ptile-val { color: #e8a04c; }
+.cu-ptile.crit { background-color: rgba(245,133,120,0.14); border-color: rgba(245,133,120,0.55);
+                 box-shadow: 0 0 16px rgba(245,90,70,0.45); }
+.cu-ptile.crit .cu-ptile-val { color: #ff9d91; }
+.cu-sect { spacing: 7px; }
+.cu-sect-title { font-size: 12px; font-weight: 600; color: #cfc9c2; }
+.cu-proc { spacing: 8px; }
+.cu-proc-name { font-size: 12px; color: #f4f0ea; }
+.cu-proc-gb { font-size: 12px; font-weight: 600; color: #f4f0ea; width: 56px; text-align: right; font-feature-settings: "tnum"; }
+.cu-disk-val { font-size: 12px; color: #a39d98; }
+.cu-disk-val.warn { color: #e8a04c; }
+.cu-disk-val.crit { color: #f0736a; }
 
-/* footer: "Updated 2:02 PM · every 2 min      Refresh" */
-.claude-usage-footer { padding: 6px 20px; }
-.claude-usage-footer-text { font-size: 11px; color: #9a948c; }
-.claude-usage-refresh { font-size: 12px; font-weight: 600; color: #cfc9c0; }
-.claude-usage-footer:hover .claude-usage-refresh { color: #ffffff; }
+/* ---- usage card (Main design) ---- */
+/* provider line: "✳ Claude Code  Max 20x" */
+.cu-provider { spacing: 8px; margin-top: 12px; }
+.cu-provider-icon { icon-size: 15px; color: #e07a4f; }
+.cu-provider-dot { width: 9px; height: 9px; border-radius: 5px; background-color: #e8a04c; margin: 0 3px; }
+.cu-provider-name { font-size: 14px; font-weight: 600; color: #f4f0ea; }
+.cu-plan { font-size: 11px; color: #a39d98; }
 
-/* "claude.ai →" */
-.claude-usage-linkrow { padding: 8px 20px 10px; }
-.claude-usage-link { font-size: 13px; font-weight: 600; color: #e07a4f; }
-.claude-usage-linkrow:hover .claude-usage-link { color: #c9683f; }
+/* one limit */
+.cu-limits { spacing: 6px; }
+.cu-limit { margin-top: 12px; }
+.cu-limit-title { font-size: 13px; font-weight: 600; color: #f4f0ea; margin-bottom: 1px; }
+.cu-big { font-size: 32px; font-weight: 300; color: #f4f0ea; font-feature-settings: "tnum"; }
+.cu-big.warn { color: #e8a04c; }
+.cu-big.crit { color: #f0736a; }
+.cu-big.amber { color: #f4f0ea; }
+.cu-unit { font-size: 11px; color: #a39d98; margin: 0 0 6px 4px; }
+.cu-wave { height: 12px; margin-top: 7px; }
+.cu-notes { spacing: 3px; margin-top: 7px; }
+
+/* footer */
+.cu-foot { spacing: 10px; }
+.cu-link { font-size: 12px; font-weight: 600; color: #e07a4f; padding: 3px 0; }
+.cu-link:hover, .cu-link:focus { color: #f29a73; }
 
 /* Over a light wallpaper Kiwi's see-through bar turns the bar text dark. The black shadow above is made for a
    dark bar and becomes a smudge under dark text, so it is dropped in that mode. (A shell theme cannot do this:
    theme rules never win over an extension's stylesheet.) */
 #panel.kiwi-panel-dark-text .claude-usage-label,
 #panel.kiwi-panel-dark-text .claude-usage-week { text-shadow: none; }
+#panel.kiwi-panel-dark-text .cu-chip-tag { color: rgba(0,0,0,0.5); }
+#panel.kiwi-panel-dark-text .cu-chip-val { color: rgba(0,0,0,0.8); }
+#panel.kiwi-panel-dark-text .cu-chip.crit .cu-chip-tag,
+#panel.kiwi-panel-dark-text .cu-chip.crit .cu-chip-val { color: #ffffff; }
