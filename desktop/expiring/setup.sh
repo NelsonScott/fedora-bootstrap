@@ -8,6 +8,7 @@
 # What: ~/Expiring/{downloads,screenshots,localsend}; ~/Downloads and ~/Pictures/Screenshots are
 # links into it. A per-user systemd-tmpfiles rule deletes any file inside that has not been
 # touched (read, modified or changed) for 30 days; each file has its own clock, the folders stay.
+# Since Dec 3 2026 the rule covers all of ~/Expiring, so dated work folders expire too.
 # The user's daily systemd-tmpfiles-clean.timer does the work. No sudo needed.
 set -euo pipefail
 cd "$(dirname "$0")"
