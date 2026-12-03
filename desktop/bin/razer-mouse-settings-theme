@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# THIS PC ONLY. Lets the installed Razer Mouse Settings Flatpak use the Mac-style title
+# buttons from the Kiwi GNOME extension, as native apps here already do.
+#
+# Kiwi writes ~/.config/gtk-4.0/gtk.css with @import lines pointing at
+# ~/.local/share/gnome-shell/extensions/kiwi@kemma/css/*.css, and that CSS
+# loads its button images from ../icons/titlebuttons/. The sandbox sees none
+# of it, so this adds a read-only, per-app USER override for exactly those
+# three folders. It is deliberately not in the manifest, which stays clean for
+# a public release, and never a global override: no other app is touched.
+# (The app points XDG_CONFIG_HOME at the host ~/.config, so GTK finds gtk.css.)
+#
+#   local-theme.sh          add the override
+#   local-theme.sh --undo   remove all user overrides of this app only
+set -euo pipefail
+
+APP_ID="xyz.scottnelson.RazerMouseSettings"
+KIWI="${HOME}/.local/share/gnome-shell/extensions/kiwi@kemma"
+
+if [[ "${1:-}" == "--undo" ]]; then
+    flatpak override --user --reset "${APP_ID}"
+    echo "removed the user overrides of ${APP_ID}"
+    exit 0
+fi
+
+[[ -f "${HOME}/.config/gtk-4.0/gtk.css" ]] || echo "note: ~/.config/gtk-4.0/gtk.css does not exist (Kiwi off?)"
+[[ -d "${KIWI}" ]] || echo "note: ${KIWI} does not exist (Kiwi not installed?)"
+
+flatpak override --user "${APP_ID}" \
+    --filesystem=xdg-config/gtk-4.0:ro \
+    --filesystem="~/.local/share/gnome-shell/extensions/kiwi@kemma/css:ro" \
+    --filesystem="~/.local/share/gnome-shell/extensions/kiwi@kemma/icons:ro"
+
+echo "override for ${APP_ID}:"
+flatpak override --user --show "${APP_ID}"
