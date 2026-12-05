@@ -108,8 +108,8 @@ class Decoder:
         # chunk boundaries; the margin puts the boundary well inside audio whose
         # frames were already sent. This used to featurize the WHOLE dictation on
         # every hop: the GPU buffers grew with its length, PyTorch kept them
-        # reserved, and one 14-minute dictation left this process holding well
-        # over 10 GB until the next restart (2026-12-05, starved the LTX render).
+        # reserved, and one 10-minute dictation left this process holding 10 GB
+        # of VRAM until the next restart (2026-12-05).
         feats, flen = self.sbuffer.preprocess_audio(self.audio)
         usable = self.audio_f0 + int(flen) - (0 if final else HOLD)
         if usable > self.frames_sent:

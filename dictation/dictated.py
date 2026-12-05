@@ -55,8 +55,8 @@ STREAM = os.environ.get("DICTATE_STREAM", "1") != "0"
 PAUSE_MS = int(os.environ.get("DICTATE_PAUSE_MS", "450"))
 NO_TYPE = bool(os.environ.get("DICTATE_NO_TYPE"))
 # A dictation left on by mistake keeps a hot mic typing into whatever has focus.
-# Of 136 dictations up to 2026-12-05 the median was 54 s and one ran over 10 min
-# (14 min, forgotten on). Stop on a long silence, and at a hard ceiling.
+# Real dictations rarely pass a few minutes, so stop on a long silence and at a
+# hard ceiling.
 IDLE_STOP_S = float(os.environ.get("DICTATE_IDLE_STOP_S", "120"))
 MAX_S = float(os.environ.get("DICTATE_MAX_S", "600"))
 
