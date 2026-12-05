@@ -68,3 +68,14 @@ re-remapped.
 journalctl --user -fu dictate        # live log (timings, transcripts)
 systemctl --user restart dictate     # after config edits
 ```
+
+## Limits and memory (Dec 5 2026)
+
+- A dictation stops by itself after 120 s with no new words, or after 10 minutes in
+  total (`DICTATE_IDLE_STOP_S`, `DICTATE_MAX_S`; 0 turns either off). What was typed stays.
+- The Nemotron helper featurizes only the newest audio on each hop. It used to
+  featurize the whole dictation every time, and PyTorch kept those growing GPU buffers
+  reserved: a 10 minute dictation left the helper holding 10.3 GB (now 3.7 GB) until
+  the next restart. Each `dictation done` log line now carries the VRAM numbers.
+- Do not call `torch.cuda.empty_cache()` in the helper: the next decode dies with a
+  CUDA illegal memory access (NeMo's decoder keeps CUDA graphs).
