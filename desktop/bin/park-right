@@ -1,0 +1,385 @@
+#!/usr/bin/python3 -I
+"""park-right: put windows that agents open on the side (portrait) monitor, never focusing them.
+
+  park-right <window-id>                 move one window now
+  park-right --pid PID | --title REGEX   move the matching windows now
+  park-right --watch [--for 20m] [--app google-chrome ...] [--no-refocus]
+        move every NEW window of those apps (one that did not exist when the watch began)
+        as soon as it appears, each window once at most, then exit when the time is up.
+        A parked window that grabbed focus on its own hands it back to the window you were in.
+        A second --watch while one runs only pushes the running one's end time out.
+  park-right --status                    print the target monitor and whether a watch runs
+  park-right --stop                      end a running watch
+
+Why: Wayland ignores --window-position, and agents driving my everyday Chrome (Claude in Chrome,
+the Playwright Extension) open popups such as Meta login windows on the monitor I work on.
+
+How: the Vicinae Shell extension exports the window D-Bus API ("Window Calls"):
+org.gnome.Shell.Extensions.Windows List / Details / MoveResize and an `openwindow` signal.
+MoveResize calls move_resize_frame only, so it never raises or focuses. The target monitor is
+read live from Mutter's DisplayConfig: the non-primary monitor (portrait first, then the
+rightmost). With one monitor connected there is no target and the tool does nothing.
+
+Telling my own new windows apart: a new window is left alone when I touched the
+keyboard or mouse in the last 1.5 s AND the window focused just before it was the same app
+(Ctrl+N or a click in Chrome). Agent-made windows come with no user input, or while I am
+in another app. A new Chrome window I open from the dock or the launcher during a watch
+is still moved; see desktop/README.md.
+
+Always exits 0 in --watch mode (it runs from hooks). Log: $XDG_RUNTIME_DIR/park-right.log
+"""
+import argparse, fcntl, json, os, re, sys, time
+
+import gi
+gi.require_version("Gio", "2.0")
+gi.require_version("GLib", "2.0")
+from gi.repository import Gio, GLib
+
+RUN = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+LOCK = os.path.join(RUN, "park-right.lock")
+UNTIL = os.path.join(RUN, "park-right.until")   # watch end time (epoch seconds), extendable
+LOG = os.path.join(RUN, "park-right.log")
+
+WIN_PATH, WIN_IFACE = "/org/gnome/Shell/Extensions/Windows", "org.gnome.Shell.Extensions.Windows"
+USER_GRACE_MS = 1500     # user input this recent + same app focused = I made the window
+SETTLE_S = 2.5           # how long we keep re-applying our one move while the window maps
+MOVABLE_TYPES = {0, 3}   # Meta NORMAL, DIALOG (modal dialogs stay attached to their parent)
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+
+def log(msg):
+    try:
+        with open(LOG, "a") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    except OSError:
+        pass
+
+
+def call(dest, path, iface, method, params=None, timeout=2000):
+    return bus.call_sync(dest, path, iface, method, params, None, Gio.DBusCallFlags.NONE, timeout, None).unpack()
+
+
+def win_call(method, *args, sig=None):
+    params = GLib.Variant(sig, args) if sig else None
+    return call("org.gnome.Shell", WIN_PATH, WIN_IFACE, method, params)
+
+
+def list_windows():
+    return json.loads(win_call("List")[0])
+
+
+def details(wid):
+    try:
+        return json.loads(win_call("Details", wid, sig="(u)")[0])
+    except GLib.Error:
+        return None   # window already gone
+
+
+def idle_ms():
+    try:
+        return call("org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/IdleMonitor/Core",
+                    "org.gnome.Mutter.IdleMonitor", "GetIdletime")[0]
+    except GLib.Error:
+        return 10 ** 9
+
+
+def monitors():
+    """Logical monitors as dicts {x, y, w, h, primary} in the compositor's logical space."""
+    serial, mons, logical, props = call("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
+                                        "org.gnome.Mutter.DisplayConfig", "GetCurrentState")
+    physical_layout = props.get("layout-mode", 1) == 2
+    size = {}
+    for (connector, *_), modes, _p in mons:
+        for _id, w, h, _hz, _pref, _scales, mprops in modes:
+            if mprops.get("is-current"):
+                size[connector] = (w, h)
+    out = []
+    for x, y, scale, transform, primary, members, _p in logical:
+        w, h = size.get(members[0][0], (0, 0))
+        if transform % 2:                       # 90 / 270 (flipped or not): portrait
+            w, h = h, w
+        if not physical_layout:
+            w, h = round(w / scale), round(h / scale)
+        out.append({"x": x, "y": y, "w": w, "h": h, "primary": bool(primary)})
+    return out
+
+
+def target_monitor():
+    mons = monitors()
+    if len(mons) < 2:
+        return None
+    side = [m for m in mons if not m["primary"]]
+    side.sort(key=lambda m: (m["h"] > m["w"], m["x"]), reverse=True)   # portrait first, then rightmost
+    return side[0] if side else None
+
+
+def on_monitor(w, mon):
+    cx, cy = w["x"] + w["width"] / 2, w["y"] + w["height"] / 2
+    return mon["x"] <= cx < mon["x"] + mon["w"] and mon["y"] <= cy < mon["y"] + mon["h"]
+
+
+def placement(w, mon):
+    """Keep the window's size if it fits the monitor (centred); otherwise fill the monitor.
+    Mutter's constraints trim the rect to the monitor's work area."""
+    ww, wh = w["width"], w["height"]
+    if 0 < ww <= mon["w"] and 0 < wh <= mon["h"]:
+        return mon["x"] + (mon["w"] - ww) // 2, mon["y"] + (mon["h"] - wh) // 2, ww, wh
+    return mon["x"], mon["y"], mon["w"], mon["h"]
+
+
+def move(w, mon):
+    x, y, ww, wh = placement(w, mon)
+    win_call("MoveResize", w["id"], x, y, ww, wh, sig="(uiiuu)")
+    return x, y, ww, wh
+
+
+def movable(w):
+    return w.get("moveable", True) and w.get("window_type", 0) in MOVABLE_TYPES
+
+
+def park_now(sel, mon):
+    wins = list_windows()
+    if sel.id is not None:
+        wins = [w for w in wins if w["id"] == sel.id]
+    elif sel.pid is not None:
+        wins = [w for w in wins if w.get("pid") == sel.pid]
+    else:
+        rx = re.compile(sel.title, re.I)
+        wins = [w for w in wins if rx.search(w.get("title") or "")]
+    if not wins:
+        print("park-right: no matching window", file=sys.stderr)
+        return 1
+    for w in wins:
+        if not movable(w):
+            print(f"{w['id']}: not movable (type {w.get('window_type')}), skipped")
+            continue
+        x, y, ww, wh = move(w, mon)
+        print(f"{w['id']}: {w['x']},{w['y']} {w['width']}x{w['height']} -> {x},{y} {ww}x{wh}  {w.get('title','')[:60]}")
+    return 0
+
+
+# ---------------------------------------------------------------- watch mode
+
+def parse_duration(s):
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([smh]?)", s.strip())
+    if not m:
+        raise argparse.ArgumentTypeError(f"bad duration {s!r} (use 90s, 20m, 1h)")
+    return float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[m.group(2)]
+
+
+def read_until():
+    try:
+        return float(open(UNTIL).read().strip())
+    except (OSError, ValueError):
+        return 0.0
+
+
+def write_until(t):
+    tmp = UNTIL + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(f"{t:.0f}\n")
+    os.replace(tmp, UNTIL)
+
+
+class Watch:
+    def __init__(self, apps, refocus=True):
+        self.apps = [a.lower() for a in apps]
+        self.refocus = refocus
+        self.loop = GLib.MainLoop()
+        wins = list_windows()
+        self.seen = {w["id"] for w in wins}          # mine: never touched
+        self.prev_focus = next((w["id"] for w in wins if w.get("has_focus")), None)  # focus before the newest window
+        self.pending = {}                            # id -> {"t", "idle", "prior"}
+        self.done = set()
+        log(f"watch start: {len(self.seen)} existing windows, apps={self.apps}")
+
+    def app_match(self, w):
+        cls = f"{w.get('wm_class') or ''} {w.get('wm_class_instance') or ''}".lower()
+        return any(a in cls for a in self.apps)
+
+    def note_new(self, wid):
+        if wid in self.seen or wid in self.pending or wid in self.done:
+            return
+        # Snapshot "who made it" at the moment it appeared.
+        self.pending[wid] = {"t": time.monotonic(), "idle": idle_ms(), "prior": self.prev_focus, "moved": None}
+
+    def on_signal(self, _conn, _sender, _path, _iface, name, params):
+        try:
+            if name == "openwindow":
+                self.note_new(int(params[0]))
+                GLib.timeout_add(60, self.tick_once)
+            elif name == "focuswindow":
+                wid = int(params[0])
+                if wid not in self.seen and wid not in self.done:
+                    self.note_new(wid)               # focus can arrive before openwindow
+                elif wid not in self.pending:
+                    self.prev_focus = wid
+            elif name == "closewindow":
+                wid = int(params[0])
+                self.pending.pop(wid, None)
+        except Exception as e:   # never die on a malformed signal
+            log(f"signal {name}: {e}")
+
+    def tick_once(self):
+        self.tick()
+        return False
+
+    def tick(self):
+        if time.time() >= read_until():
+            log("watch end")
+            self.loop.quit()
+            return False
+        try:
+            wins = {w["id"]: w for w in list_windows()}
+        except GLib.Error as e:
+            log(f"List failed: {e.message}")
+            return True
+        for wid, w in wins.items():                  # backstop for a missed signal
+            if wid not in self.seen and wid not in self.done:
+                self.note_new(wid)
+            if w.get("has_focus") and wid not in self.pending and wid in (self.seen | self.done):
+                self.prev_focus = wid
+        mon = None
+        for wid, p in list(self.pending.items()):
+            w = wins.get(wid)
+            if w is None:
+                if time.monotonic() - p["t"] > 5:
+                    self.pending.pop(wid)
+                continue
+            if not self.app_match(w) or not movable(w):
+                # A Wayland app id can arrive (or change) after the window exists: give it 3 s.
+                if time.monotonic() - p["t"] > 3:
+                    self.finish(wid, "ignored", w)
+                continue
+            if p["moved"] is None:
+                prior = wins.get(p["prior"]) if p["prior"] else None
+                if p["idle"] < USER_GRACE_MS and prior is not None and self.app_match(prior):
+                    self.finish(wid, f"left alone (user input {p['idle']} ms ago in {prior.get('wm_class')})", w)
+                    continue
+            mon = mon or target_monitor()
+            if mon is None:
+                self.finish(wid, "one monitor: nothing to do", w)
+                continue
+            if p["moved"] is None and w["width"] > 1 and on_monitor(w, mon):
+                self.finish(wid, "already on the side monitor", w)
+                continue
+            if on_monitor(w, mon) and p["moved"] is not None:
+                self.finish(wid, "parked" + self.give_focus_back(w, p, wins), w)
+                continue
+            if p["moved"] is not None and time.monotonic() - p["moved"] > SETTLE_S:
+                self.finish(wid, "gave up (window keeps its own place)", w)
+                continue
+            if w["width"] <= 1 or w["height"] <= 1:  # not mapped yet: no size to keep
+                continue
+            try:
+                rect = move(w, mon)
+                if p["moved"] is None:
+                    p["moved"] = time.monotonic()
+                    log(f"move {wid} {w.get('wm_class')} '{(w.get('title') or '')[:50]}' "
+                        f"{w['x']},{w['y']} {w['width']}x{w['height']} -> {rect}")
+            except GLib.Error as e:
+                self.finish(wid, f"move failed: {e.message}", w)
+        return True
+
+    def give_focus_back(self, w, p, wins):
+        """The new window grabbed focus on its own (Mutter focuses new windows). If it is still
+        the focused one moments later, hand focus back to the window I was in."""
+        prior = wins.get(p["prior"]) if p["prior"] else None
+        if (not self.refocus or not w.get("has_focus") or prior is None or prior["id"] == w["id"]
+                or not prior.get("in_current_workspace", True) or time.monotonic() - p["t"] > 4):
+            return ""
+        try:
+            win_call("Activate", prior["id"], sig="(u)")
+            return f", focus back to {prior['id']} {prior.get('wm_class')}"
+        except GLib.Error:
+            return ""
+
+    def finish(self, wid, why, w):
+        self.pending.pop(wid, None)
+        self.done.add(wid)
+        log(f"{wid} {w.get('wm_class')}: {why}")
+
+    def run(self):
+        bus.signal_subscribe("org.gnome.Shell", WIN_IFACE, None, WIN_PATH, None,
+                             Gio.DBusSignalFlags.NONE, self.on_signal)
+        GLib.timeout_add(250, self.tick)
+        self.loop.run()
+
+
+def watch(args):
+    end = time.time() + args.for_
+    fd = os.open(LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        if end > read_until():
+            write_until(end)                         # extend the running watch
+        return 0
+    os.ftruncate(fd, 0)
+    os.write(fd, f"{os.getpid()}\n".encode())
+    write_until(end)
+    try:
+        if target_monitor() is None:
+            log("watch: one monitor, nothing to do")
+            return 0
+        Watch(args.app or ["google-chrome"], refocus=not args.no_refocus).run()
+    finally:
+        try:
+            os.unlink(UNTIL)
+        except OSError:
+            pass
+    return 0
+
+
+def status():
+    mon = target_monitor()
+    print("target monitor:", mon if mon else "none (one monitor connected)")
+    fd = os.open(LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        print("watch: not running")
+    except BlockingIOError:
+        left = read_until() - time.time()
+        print(f"watch: running (pid {open(LOCK).read().strip()}), {max(0, left) / 60:.1f} min left")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="park-right", description=__doc__.split("\n\n")[0])
+    ap.add_argument("id", nargs="?", type=int, help="window id (from Windows.List)")
+    ap.add_argument("--pid", type=int)
+    ap.add_argument("--title", help="regex, case-insensitive")
+    ap.add_argument("--watch", action="store_true")
+    ap.add_argument("--for", dest="for_", type=parse_duration, default=parse_duration("20m"))
+    ap.add_argument("--app", action="append", help="wm_class substring (repeatable); default google-chrome")
+    ap.add_argument("--no-refocus", action="store_true",
+                    help="watch: leave focus on a parked window that grabbed it")
+    ap.add_argument("--status", action="store_true")
+    ap.add_argument("--stop", action="store_true")
+    args = ap.parse_args()
+
+    if args.watch:
+        try:
+            return watch(args)
+        except Exception as e:                       # hooks must never see a failure
+            log(f"watch error: {e!r}")
+            return 0
+    if args.status:
+        return status()
+    if args.stop:
+        write_until(0)                               # the watcher sees it on its next tick
+        print("park-right: watch will stop within a second")
+        return 0
+    if args.id is None and args.pid is None and args.title is None:
+        ap.print_usage(sys.stderr)
+        return 2
+    mon = target_monitor()
+    if mon is None:
+        print("park-right: one monitor connected, nothing to do")
+        return 0
+    return park_now(args, mon)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

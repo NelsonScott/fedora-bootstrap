@@ -210,6 +210,17 @@ else
   echo ">>>   BOOTSTRAP_RESTORE_DCONF=1 ./desktop/install.sh"
 fi
 
+# ---------------------------------------------------------------------------
+# park-right (Dec 2026): windows that agents open in Chrome (login popups and
+# the like) go to the side monitor instead of the one I work on, without
+# taking focus. Needs the Vicinae Shell extension (its window D-Bus API).
+# Hooked up outside this repo: a Claude Code PreToolUse hook and the
+# Playwright main-Chrome helpers. See README.md "park-right".
+# ---------------------------------------------------------------------------
+echo ">>> desktop: park-right"
+mkdir -p "$HOME/.local/bin"
+ln -sfn "$DIR/bin/park-right" "$HOME/.local/bin/park-right"
+
 echo ">>> desktop: done. Log out/in to load freshly installed extensions."
 echo ">>> desktop: switch wallpaper overlay styles with: variety-style {a|b|c} [top]"
 

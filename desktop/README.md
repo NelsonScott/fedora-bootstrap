@@ -18,6 +18,45 @@ Run by `bootstrap.sh` step 11, or standalone: `./desktop/install.sh` (idempotent
   `variety-style {a|b|c} [top]` (current daily driver: `b top` — Cormorant
   quote bottom-centre, clock top-centre).
 
+## park-right: agent windows go to the side monitor
+
+Agents driving my everyday Chrome (Claude in Chrome, the Playwright Extension) open
+windows of their own, login popups mostly, and Mutter puts them on the monitor I work on and
+focuses them. `bin/park-right` (linked into `~/.local/bin` by `install.sh`) moves them to the
+side monitor instead.
+
+```bash
+park-right <window-id>            # or --pid PID, or --title REGEX: move now
+park-right --watch --for 20m --app google-chrome
+park-right --status               # target monitor, is a watch running
+park-right --stop
+```
+
+- **Watch mode** remembers every window that exists when it starts and never touches those.
+  Each NEW window of the named apps is moved once, as soon as it maps: kept at its size and
+  centred if it fits, otherwise it fills the monitor. If it grabbed focus, focus goes back to
+  the window I was in. If I drag it back, it stays. One watch at a time (flock on
+  `$XDG_RUNTIME_DIR/park-right.lock`); starting another only pushes the end time out.
+- **Target monitor** is read live from Mutter's DisplayConfig: the non-primary monitor,
+  portrait first, then the rightmost. One monitor connected: it does nothing.
+- **Window API**: the Vicinae Shell extension exports `org.gnome.Shell.Extensions.Windows`
+  (List, Details, MoveResize, Activate, and an `openwindow` signal). `MoveResize` never raises
+  or focuses. No extension of my own, no new one installed. If Vicinae's extension is off,
+  park-right fails quietly (watch mode always exits 0) and windows stay where Mutter puts them.
+- **My own new windows**: a new window is left alone if I touched the keyboard or mouse in the
+  last 1.5 s (Mutter IdleMonitor) and the window focused just before it was the same app, so
+  Ctrl+N or a link opening a window in Chrome stays put. Not covered: a Chrome window I open from
+  the dock or launcher while a watch runs is moved too, and an agent popup that appears within
+  1.5 s of my typing in Chrome is left where it is.
+- **Hooked up** (outside this repo): `~/.claude/settings.json` has a `PreToolUse` hook on
+  `mcp__claude-in-chrome__.*` that starts a 20-minute watch, detached, in about 3 ms, and is a
+  silent no-op where park-right is missing (the Mac shares that file). The Playwright helpers
+  that drive the main Chrome (`connectMain` in login-helper and night-studio) start the same
+  watch.
+- **Off**: `park-right --stop` ends a watch; remove the hook from `~/.claude/settings.json` (or
+  the `~/.local/bin/park-right` link, which makes every caller a no-op) to stop it for good.
+- Log: `$XDG_RUNTIME_DIR/park-right.log` (one line per window: moved, left alone, ignored).
+
 ## Gotchas encoded here (learned the hard way)
 
 | Gotcha | Consequence | Where handled |
