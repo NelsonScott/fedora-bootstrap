@@ -13,13 +13,15 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 // "Glass" build, split (Dec 2026). Two buttons from one extension, each with its own dark see-through card:
 //   bar      [PC ●] [✳ 37%  W 37%]      (PC shows only figures at 75%+ instead: amber, red glowing pill from 90%)
-//   PC card      This PC · alert when graphics memory is nearly full · 2x2 tiles · who holds graphics memory · disk
+//   PC card      This PC · alert when graphics memory is nearly full · 2x2 tiles · who holds graphics memory ·
+//                who holds memory (top five apps, memtop.py, only while open) · disk
 //   usage card   Usage limits (big figure + wavy line per limit) · OpenRouter credits · claude.ai →
 // The Claude figures in the bar are unchanged from the "2d" build: session % and the tightest weekly %, as % USED.
 // One SysSampler (owned by the extension) feeds the PC button.
 
 const POLL_SECONDS = 120;
 const SYS_SECONDS = 4;
+const MEM_SECONDS = 10;            // who holds the memory: rescanned this often, only while the PC card is open
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
 const CREDS_PATH = GLib.build_filenamev([GLib.get_home_dir(), '.claude', '.credentials.json']);
 // QA: CLAUDE_USAGE_OR_FIXTURE replaces the OpenRouter cache file
@@ -185,6 +187,15 @@ function unitPlainName(unit) {
         if (/^(client|desktop|app|application)$/i.test(n)) n = parts.pop();
     }
     return n ? n[0].toUpperCase() + n.slice(1) : null;
+}
+
+// A memtop.py group -> display name: units as for graphics memory; plain names through the same table
+// ("gnome-shell" -> "Desktop"), else as they come ("Chrome", "homeassistant VM", "claude").
+function memName(kind, key) {
+    if (kind === 'u') return unitPlainName(key) ?? key.replace(/\.(service|scope)$/, '');
+    for (const [re, name] of UNIT_NAMES)
+        if (re.test(String(key).toLowerCase())) return name;
+    return key;
 }
 
 // Track + fill for a thin bar. The fill is sized inside vfunc_allocate from the REAL allocation box, never from
@@ -471,8 +482,11 @@ class PcIndicator extends PanelMenu.Button {
         GObject.registerClass(this);
     }
 
-    _init() {
+    _init(extPath) {
         super._init(0.5, 'This PC');
+        this._extPath = extPath;
+        this._memTimer = null;
+        this._memBusy = false;
         this._raw = {};
         this._sysOverride = null; // QA: pinned figures (D-Bus Sys)
         this._procs = [];
@@ -555,6 +569,29 @@ class PcIndicator extends PanelMenu.Button {
         }
         card.add_child(this._procBox);
 
+        // Who holds the memory (caption "MEMORY", used / available on the right): top five apps, GB right-aligned.
+        // Scanned by memtop.py (PSS, helpers summed under their app) when the card opens, then every 10 s while open.
+        this._memSep = new St.Widget({style_class: 'cu-hair', x_expand: true, visible: false});
+        card.add_child(this._memSep);
+        this._memBox = new St.BoxLayout({orientation: VERTICAL, style_class: 'cu-sect', visible: false});
+        const memHead = new St.BoxLayout({style_class: 'cu-memhead'});
+        memHead.add_child(new St.Label({text: 'MEMORY', style_class: 'cu-caption', x_expand: true, y_align: Clutter.ActorAlign.CENTER}));
+        this._memTot = new St.Label({text: '', style_class: 'cu-memtot', y_align: Clutter.ActorAlign.CENTER});
+        memHead.add_child(this._memTot);
+        this._memBox.add_child(memHead);
+        this._memRows = [];
+        for (let i = 0; i < 5; i++) {
+            const row = new St.BoxLayout({style_class: 'cu-proc', visible: false});
+            row._name = new St.Label({style_class: 'cu-proc-name', x_expand: true});
+            row._name.clutter_text.ellipsize = 3; // Pango.EllipsizeMode.END
+            row._gb = new St.Label({style_class: 'cu-proc-gb'});
+            row.add_child(row._name);
+            row.add_child(row._gb);
+            this._memBox.add_child(row);
+            this._memRows.push(row);
+        }
+        card.add_child(this._memBox);
+
         // Disk
         card.add_child(new St.Widget({style_class: 'cu-hair', x_expand: true}));
         const disk = new St.BoxLayout({style_class: 'cu-disk'});
@@ -564,9 +601,15 @@ class PcIndicator extends PanelMenu.Button {
         card.add_child(disk);
 
         this.menu.connect('open-state-changed', (m, open) => {
+            this._stopMemTimer();
             if (!open) return;
             this._refreshProcs();
+            this._refreshMem();
             this._refreshDisk();
+            this._memTimer = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, MEM_SECONDS, () => {
+                this._refreshMem();
+                return GLib.SOURCE_CONTINUE;
+            });
         });
         this._refreshDisk();
     }
@@ -671,6 +714,63 @@ class PcIndicator extends PanelMenu.Button {
         this._onSys(this._raw); // the alert names the top process
     }
 
+    _stopMemTimer() {
+        if (this._memTimer) GLib.source_remove(this._memTimer);
+        this._memTimer = null;
+    }
+
+    // Top five apps by memory, from memtop.py (async; one run at a time; the last list stays up meanwhile).
+    _refreshMem() {
+        const pinned = this._sysOverride?.memApps;
+        if (pinned !== undefined) {
+            // QA: [[name, GB], ...] plus memUsedGb / memTotalGb from the pinned figures
+            const s = {...this._raw, ...this._sysOverride};
+            this._setMem((pinned ?? []).map(([name, g]) => ({name, kb: g * 1048576})),
+                s.memUsedGb * 1048576, (s.memTotalGb - s.memUsedGb) * 1048576);
+            return;
+        }
+        if (this._memBusy || this._destroyed) return;
+        let proc;
+        try {
+            proc = Gio.Subprocess.new(['python3', '-I', GLib.build_filenamev([this._extPath, 'memtop.py'])],
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
+        } catch (e) {
+            return; // no python3: the section stays hidden
+        }
+        this._memBusy = true;
+        proc.communicate_utf8_async(null, this._cancel, (p, res) => {
+            this._memBusy = false;
+            let d;
+            try {
+                const [, out] = p.communicate_utf8_finish(res);
+                d = JSON.parse(String(out ?? ''));
+            } catch (e) {
+                return; // cancelled on disable, or the scan failed this once: keep the last list
+            }
+            const by = new Map(); // several groups can share a display name (two Chrome scopes): sum them
+            for (const [kind, key, kb] of d.apps ?? []) {
+                const name = memName(kind, key);
+                by.set(name, (by.get(name) ?? 0) + kb);
+            }
+            this._setMem([...by].map(([name, kb]) => ({name, kb})), d.total - d.avail, d.avail);
+        });
+    }
+
+    _setMem(apps, usedKb, availKb) {
+        if (this._destroyed) return;
+        const top = apps.filter(a => a.kb >= 51200).sort((a, b) => b.kb - a.kb).slice(0, 5);
+        this._memRows.forEach((row, i) => {
+            const a = top[i];
+            row.visible = !!a;
+            if (!a) return;
+            row._name.text = a.name;
+            row._gb.text = `${(a.kb / 1048576).toFixed(1)} GB`;
+        });
+        const gb = kb => `${(kb / 1048576).toFixed(1)} GB`;
+        this._memTot.text = Number.isFinite(usedKb) && Number.isFinite(availKb) ? `${gb(usedKb)} used · ${gb(availKb)} available` : '';
+        this._memBox.visible = this._memSep.visible = top.length > 0;
+    }
+
     // "1.4 TB free of 2 TB" for the home disk; amber from 90% used, red from 95%.
     _refreshDisk() {
         Gio.File.new_for_path(GLib.get_home_dir()).query_filesystem_info_async(
@@ -690,6 +790,7 @@ class PcIndicator extends PanelMenu.Button {
 
     destroy() {
         this._destroyed = true;
+        this._stopMemTimer();
         this._cancel.cancel();
         super.destroy();
     }
@@ -1009,6 +1110,7 @@ export default class ClaudeUsageExtension extends Extension {
         }
         pc._onSys(this._sampler?.state ?? {});
         pc._refreshProcs();
+        pc._refreshMem();
     }
 
     // QA: leave the overview a fresh headless shell starts in, so screenshots show the bar as it is in use.
@@ -1034,7 +1136,7 @@ export default class ClaudeUsageExtension extends Extension {
         this._dbus = Gio.DBusExportedObject.wrapJSObject(DBUS_IFACE, this);
         this._dbus.export(Gio.DBus.session, '/org/scottnelson/ClaudeUsage');
         this._usage = new UsageIndicator(this.path);
-        this._pc = new PcIndicator();
+        this._pc = new PcIndicator(this.path);
         // position 0 in the right box = leftmost of the right-hand indicators; the PC button goes in last so it
         // lands immediately left of the Claude button
         Main.panel.addToStatusArea(this.uuid, this._usage, 0, 'right');

@@ -76,6 +76,8 @@
 .cu-proc { spacing: 8px; }
 .cu-proc-name { font-size: 12px; color: #f4f0ea; }
 .cu-proc-gb { font-size: 12px; font-weight: 600; color: #f4f0ea; width: 56px; text-align: right; font-feature-settings: "tnum"; }
+.cu-memhead { spacing: 8px; }
+.cu-memtot { font-size: 11px; color: #a39d98; font-feature-settings: "tnum"; }
 .cu-disk-val { font-size: 12px; color: #a39d98; }
 .cu-disk-val.warn { color: #e8a04c; }
 .cu-disk-val.crit { color: #f0736a; }

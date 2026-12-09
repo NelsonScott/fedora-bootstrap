@@ -64,7 +64,7 @@ call Sys '{"cpu":12,"load":1.8,"mem":78,"memUsedGb":48.7,"memTotalGb":62.4,"gpu"
 sleep 1; call Snap "$OUT/warm-bar.png"; sleep 1.5
 call OpenPcMenu; sleep 2.5; call Snap "$OUT/warm-pc-card.png"; sleep 1.5; call CloseMenu; sleep 1
 # the "maxed" set from the SplitPC design; the third item of a proc is its systemd unit (named as a real one is)
-call Sys '{"cpu":97,"load":31.4,"mem":78,"memUsedGb":48.2,"memTotalGb":62.4,"gpu":99,"gpuTemp":83,"vram":98,"vramUsedGb":31.4,"vramTotalGb":31.8,"procs":[["python",21.0,"comfyui.service"],["python",4.1,"dictate.service"],["python",3.6,"session-2.scope"]]}'
+call Sys '{"cpu":97,"load":31.4,"mem":78,"memUsedGb":48.2,"memTotalGb":62.4,"gpu":99,"gpuTemp":83,"vram":98,"vramUsedGb":31.4,"vramTotalGb":31.8,"procs":[["python",21.0,"comfyui.service"],["python",4.1,"dictate.service"],["python",3.6,"session-2.scope"]],"memApps":[["homeassistant VM",5.3],["ComfyUI",21.4],["Chrome",9.8],["Desktop",2.1],["Claude Code",1.6],["sonic",0.5]]}'
 sleep 1; call Snap "$OUT/hot-bar.png"; sleep 1.5
 call OpenMenuRaw; sleep 2.5; call Snap "$OUT/hot-card.png"; sleep 1.5; call CloseMenu; sleep 1
 call OpenPcMenu; sleep 2.5; call Snap "$OUT/hot-pc-card.png"; sleep 1.5; call CloseMenu
