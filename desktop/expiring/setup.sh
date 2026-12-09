@@ -16,7 +16,7 @@ E="$HOME/Expiring"
 mkdir -p "$E/downloads" "$E/screenshots" "$E/localsend"
 chmod 700 "$E" "$E"/*
 # Downloads / Screenshots: move whatever is in a real folder first, then replace it with a link.
-for pair in "$HOME/Downloads:$E/downloads" "$HOME/Pictures/Screenshots:$E/screenshots"; do
+for pair in "$HOME/Downloads:$E/downloads" "$HOME/Pictures/Screenshots:$E/screenshots" "$HOME/Videos/Screencasts:$E/screencasts"; do
   src="${pair%%:*}"; dst="${pair##*:}"
   if [ -d "$src" ] && [ ! -L "$src" ]; then find "$src" -mindepth 1 -maxdepth 1 -exec mv -n -t "$dst/" {} +; rmdir "$src"; fi
   mkdir -p "$(dirname "$src")"; ln -sfn "$dst" "$src"
