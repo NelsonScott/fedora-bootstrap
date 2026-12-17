@@ -8,5 +8,15 @@
 	"pop_to_root_on_close": true,
 	"global_shortcuts": { "toggle": "" },
 	"favorites": [],
-	"fallbacks": ["files:search"]
+	"fallbacks": ["files:search"],
+	// Dec 16 2026: "weather" opens Mousam (Flathub); GNOME Weather hidden from the launcher (still installed).
+	// Entrypoint ids are the .desktop id without ".desktop".
+	"providers": {
+		"applications": {
+			"entrypoints": {
+				"io.github.amit9838.mousam": { "alias": "weather" },
+				"org.gnome.Weather": { "enabled": false }
+			}
+		}
+	}
 }
