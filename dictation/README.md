@@ -37,7 +37,7 @@ Three deliberate choices, informed by what's broken in existing tools:
 ## Install
 
 ```sh
-./install.sh          # venv + services + udev rule (sudo for 2 files)
+./install.sh          # uv envs + services + udev rule (sudo for 2 files)
 ```
 
 plus the `[global]`/`[dtap]`/`leftcontrol` snippet in `../keyd/default.conf`
