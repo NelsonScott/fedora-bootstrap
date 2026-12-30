@@ -218,6 +218,11 @@ fi
 # lock-screen shortcut off both -> Super+Escape (a non-letter key untouched by
 # the [meta] layer remaps).
 gsettings set org.gnome.settings-daemon.plugins.media-keys screensaver "['<Super>Escape']"
+# GNOME itself owns Super+Escape ("restore the keyboard shortcuts", for when a VM or remote
+# desktop has taken them). While it does, the lock key above never registers: the log says
+# "Failed to grab accelerator for keybinding settings:screensaver" at every login and the
+# key does nothing (found Dec 29 2026; it had never worked). Move GNOME's own to Shift+Super+Escape.
+gsettings set org.gnome.mutter.wayland.keybindings restore-shortcuts "['<Shift><Super>Escape']"
 
 # ---------------------------------------------------------------------------
 # 8. GNOME desktop settings — macOS-style quality-of-life tweaks
