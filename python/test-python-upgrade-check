@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Plants every kind of breakage in a throwaway home and checks that python-upgrade-check
+# reports each one, and stays quiet about what is safe. Touches nothing real.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+H="$(mktemp -d)"; trap 'rm -rf "$H"' EXIT
+V="$(/usr/bin/python3 -c 'import sys; print("python%d.%d" % sys.version_info[:2])')"
+
+venv() { # venv <name> <python it links to> <python its packages are for>
+  mkdir -p "$H/projects/$1/bin" "$H/projects/$1/lib/$3/site-packages"
+  ln -s "$2" "$H/projects/$1/bin/python"; echo "home = x" >"$H/projects/$1/pyvenv.cfg"; }
+venv borrows /usr/bin/python3 "$V"
+venv mismatch /usr/bin/python3 python3.1
+venv dead /nowhere/python3.9 python3.9
+mkdir -p "$H/uv"; cp /bin/true "$H/uv/$V"
+venv owned "$H/uv/$V" "$V"
+
+mkdir -p "$H/.config/systemd/user" "$H/.local/bin" "$H/app" "$H/.local/lib/$V/site-packages/foo-1.dist-info"
+U="$H/.config/systemd/user"
+printf '[Service]\nExecStart=/usr/bin/python3.99 x\n' >"$U/gone.service"
+printf '[Service]\nExecStart=/usr/bin/%s x\n' "$V" >"$U/versioned.service"
+printf '[Service]\nExecStart=/usr/bin/python3 %%h/app/job.py\n' >"$H/app/job.service"
+ln -s "$H/app/job.service" "$U/job.service"  # units are often links into a repo
+printf '[Service]\nWorkingDirectory=%%h/app\nExecStart=/bin/sh -lc "cd ~/app && node run.js"\n' >"$U/node.service"
+printf '[Service]\nExecStart=%%h/projects/owned/bin/python %%h/app/own.py\n' >"$U/own.service"
+echo 'import helper' >"$H/app/job.py"
+echo 'import no_such_module' >"$H/app/helper.py"
+echo "spawn('python3', [path.join(__dirname, 'child.py')])" >"$H/app/run.js"
+echo 'import no_such_child' >"$H/app/child.py"
+echo 'import no_such_but_own_env' >"$H/app/own.py"
+printf '#!/usr/bin/env python3\nimport json, os\n' >"$H/.local/bin/plain"
+printf '#!/usr/bin/env -S uv run --script\n# /// script\n# dependencies = ["x"]\n# ///\nimport no_such_uv\n' >"$H/.local/bin/uvscript"
+chmod +x "$H/.local/bin/"*
+
+rc=0; HOME="$H" "$HERE/python-upgrade-check" --json >"$H/out.json" || rc=$?
+[[ $rc == 1 ]] || { echo "FAIL: exit code $rc, expected 1"; exit 1; }
+/usr/bin/python3 - "$H/out.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+got = {r["path"]: r["state"] for k in ("environments", "packages", "scripts") for r in d[k]}
+got |= {r["unit"]: r["state"] for r in d["units"]}
+version = "python" + ".".join(d["python"].split(".")[:2])
+want = {
+    "~/projects/borrows": "breaks", "~/projects/mismatch": "broken", "~/projects/dead": "broken",
+    "~/projects/owned": "ok", "~/.config/systemd/user/gone.service": "broken",
+    "~/.config/systemd/user/versioned.service": "breaks", f"~/.local/lib/{version}/site-packages": "breaks",
+    "~/app/job.py": "broken", "~/app/child.py": "broken", "~/app/own.py": "ok", "~/.local/bin/plain": "ok",
+}
+bad = {k: (v, got.get(k)) for k, v in want.items() if got.get(k) != v}
+if got.get("~/.local/bin/uvscript", "ok") != "ok":
+    bad["uvscript"] = ("ok", got["~/.local/bin/uvscript"])
+for k, (w, g) in bad.items():
+    print(f"FAIL: {k}: wanted {w}, got {g}")
+print(f"{len(want) + 1 - len(bad)} of {len(want) + 1} passed")
+sys.exit(bool(bad))
+PY

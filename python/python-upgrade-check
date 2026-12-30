@@ -1,0 +1,530 @@
+#!/usr/bin/python3 -I
+"""What on this PC would a new Fedora Python break? Read only, standard library only.
+
+A Fedora release can replace the system Python (44 to 45 went from 3.14 to 3.15). Everything
+that borrows it then loses its packages. This lists the four kinds of borrower:
+
+  1 environments   a virtual environment whose python is Fedora's (or is already dead)
+  2 units          a systemd unit or autostart entry that names a versioned python
+  3 user-site      packages from `pip install --user` or `sudo pip`, tied to one version
+  4 scripts        scripts that run on Fedora's python and import outside packages
+
+Each finding has one of these states:
+
+  BROKEN      does not work on today's Fedora python
+  WILL BREAK  works today, and stops when Fedora moves to the next python
+  watch       uses packages that dnf installed: Fedora rebuilds those itself, so test it
+              after the upgrade. Also leftovers, and scripts whose launcher is unclear.
+
+It finds scripts by starting from units, autostart, ~/.local/bin, ~/bin, ~/tools, app
+launchers, GNOME shortcuts, Claude hooks and OpenClaw skills, then following every script
+those mention. No script is run. Outside imports are tried in a throwaway process.
+A path that a program puts together from pieces can be missed.
+
+  python-upgrade-check            the report
+  python-upgrade-check --json     the same for a program
+  python-upgrade-check --all      also list what is safe
+
+Exit code: 0 nothing broken, 1 something is broken now, 2 the check itself failed.
+"""
+import ast
+import concurrent.futures
+import functools
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HOME = Path.home()
+FEDORA = "/usr/bin/python3"
+# Fedora ships tkinter and friends in their own rpm, so they count as outside packages.
+STDLIB = (set(sys.stdlib_module_names) | {"__future__", "__main__"}) - {"tkinter", "turtle", "idlelib"}
+PRUNE = {"node_modules", ".git", ".Trash", ".trash", ".snapshots", "__pycache__", "site-packages"}
+# Old projects and copies of old environments, kept on purpose; nothing runs from them.
+IGNORE = [HOME / "Expiring", HOME / "archive", HOME / ".local/share/Trash"]
+# Big trees that hold no environment of ours: containers bring their own Python, uv's cache
+# rebuilds itself, games are games. Skipping them turns minutes into seconds.
+SKIP = [HOME / ".local/share/containers", HOME / ".cache/uv", HOME / ".local/share/Steam",
+        HOME / ".var", Path("/var/lib/containers"), Path("/var/lib/docker"), Path("/var/lib/flatpak"),
+        HOME / ".local/share/flatpak", HOME / ".claude/skills/synced"]
+VERSIONED = re.compile(r"(?:/usr/bin/|(?<![\w./-]))python3\.\d+\b|/usr/lib(?:64)?/python3\.\d+")
+MAX_TEXT = 2_000_000
+
+
+def sh(*cmd, limit=30):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=limit).stdout
+    except (OSError, subprocess.TimeoutExpired) as e:
+        # A silent gap would read as "nothing found".
+        print(f"python-upgrade-check: {cmd[0]} failed ({type(e).__name__}), so the report would be incomplete",
+              file=sys.stderr)
+        os._exit(2)
+
+
+def short(p):
+    s = str(p)
+    return "~" + s[len(str(HOME)):] if s.startswith(str(HOME) + "/") else s
+
+
+@functools.lru_cache(4000)
+def read(p):
+    """Text of a file, or None for a binary, a huge file or one we may not read."""
+    try:
+        if not p.is_file() or p.stat().st_size > MAX_TEXT:
+            return None
+        raw = p.read_bytes()
+    except OSError:
+        return None
+    return None if b"\0" in raw[:4096] else raw.decode("utf-8", "replace")
+
+
+# ---------------------------------------------------------------- 1 environments
+def env_state(venv):
+    link = next((venv / "bin" / n for n in ("python", "python3") if os.path.lexists(venv / "bin" / n)), None)
+    if not link:
+        return None
+    libs = sorted({p.name for p in venv.glob("lib/python3.*") if (p / "site-packages").is_dir()})
+    cfg = read(venv / "pyvenv.cfg") or ""
+    system_site = bool(re.search(r"include-system-site-packages\s*=\s*true", cfg, re.I))
+    row = {"path": short(venv), "libs": libs, "system_site": system_site}
+    if not link.exists():
+        return {**row, "state": "broken", "why": f"its python is gone ({os.readlink(link)})"}
+    real = os.path.realpath(link)
+    m = re.search(r"python(3\.\d+)", os.path.basename(real))
+    runs = f"python{m[1]}" if m else ""
+    if runs and libs and runs not in libs:
+        return {**row, "state": "broken", "why": f"runs {runs} but its packages are for {', '.join(libs)}"}
+    if real.startswith("/usr/"):
+        also = " and Fedora's python packages" if system_site else ""
+        return {**row, "state": "breaks", "why": f"borrows {real}{also}"}
+    return {**row, "state": "ok", "why": real}
+
+
+def environments():
+    rows = []
+    prune = ["("]
+    for name in sorted(PRUNE):
+        prune += ["-name", name, "-o"]
+    for path in IGNORE + SKIP:
+        prune += ["-path", str(path), "-o"]
+    prune[-1:] = [")", "-prune", "-o"]
+    # find is many times faster than os.walk on a home directory with a million files.
+    # One find per folder, side by side: the big ones are ~/.cache, ~/.local and ~/projects.
+    big = [HOME / ".cache", HOME / ".local", HOME / "projects"]
+    rest = [d for d in HOME.iterdir() if d.is_dir() and not d.is_symlink() and d not in big + IGNORE]
+    groups = [[d] for d in big] + [rest, [Path(p) for p in ("/opt", "/srv", "/usr/local", "/var/lib")]]
+
+    def look(dirs):
+        dirs = [str(d) for d in dirs if d.is_dir()]
+        return sh("/usr/bin/find", *dirs, "-xdev", *prune, "-name", "pyvenv.cfg", "-print", limit=90) if dirs else ""
+
+    with concurrent.futures.ThreadPoolExecutor(5) as pool:
+        out = "".join(pool.map(look, groups))
+    for line in sorted(out.splitlines()):
+        row = env_state(Path(line).parent)
+        if row:
+            rows.append(row)
+    return rows
+
+
+# ---------------------------------------------------------------- 2 units
+def unit_files():
+    for d in (HOME / ".config/systemd/user", Path("/etc/systemd/system"), Path("/etc/systemd/user"),
+              HOME / ".config/autostart", HOME / ".config/containers/systemd"):
+        if d.is_dir():
+            for p in sorted(d.rglob("*")):
+                # .wants/ only repeats units, and a link into /usr belongs to a package.
+                # Other links count: a repo often keeps the unit and links it here.
+                if (p.suffix in (".service", ".conf", ".desktop", ".container")
+                        and not p.parent.name.endswith((".wants", ".requires"))
+                        and not os.path.realpath(p).startswith(("/usr/", "/dev/"))):
+                    yield p
+
+
+def versioned_units():
+    rows = []
+    for p in unit_files():
+        for line in (read(p) or "").splitlines():
+            line = line.strip()
+            # A Python that uv or micromamba owns may carry a version: Fedora cannot move it.
+            m = None if line.startswith("#") else VERSIONED.search(line)
+            if m:
+                exe = re.match(r"/usr/bin/python3\.\d+", m[0])
+                gone = exe and not os.path.exists(exe[0])
+                rows.append({"unit": short(p), "line": line[:160], "state": "broken" if gone else "breaks"})
+    return rows
+
+
+# ---------------------------------------------------------------- 3 packages outside rpm
+def loose_packages():
+    now = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    rows = []
+    for base in (HOME / ".local/lib", Path("/usr/local/lib"), Path("/usr/local/lib64")):
+        for site in sorted(base.glob("python3.*/site-packages")):
+            names = sorted(d.name.split("-")[0] for d in site.glob("*.dist-info"))
+            if names:
+                version = site.parent.name
+                rows.append({"path": short(site), "packages": names, "state": "breaks" if version == now else "watch",
+                             "why": "used by the current Fedora python" if version == now
+                             else f"invisible to {now}, so nothing on Fedora's python gets these"})
+    return rows
+
+
+# ---------------------------------------------------------------- 4 scripts
+PATH_RE = re.compile(r"(?:~|\$\{?HOME\}?|\$\$HOME|%h)?[\w@%+./-]*[\w@%+-]")
+# What stands before a script's path when a python runs it: python3 X, ["python3", "-u", X],
+# ["python3", str(HERE / X)], spawn('python3', [path.join(__dirname, X)]), python3 "$DIR/X".
+PY_BEFORE = re.compile(r"""(\S*python[\d.]*)["',\s\[]+(?:-[A-Za-z]+["',\s]+)*"""
+                       r"""(?:str\(|(?:os\.)?path\.join\([^)]*,|\$\{?\w+\}?/?|[\w.()]+\s*/|["'\s])*$""")
+CD_RE = re.compile(r"\bcd\s+[\"']?([~$\w%{}./-]+)")
+DASH_C = re.compile(r"(\S*python3?[\d.]*)[\"',\s\[]+(?:-[A-Zabd-z]+[\"',\s]+)*-c[\"',\s]+(.*)")
+HEREDOC = re.compile(r"(\S*python3?[\d.]*)[^\n|;&]*<<-?\s*[\"']?(\w+)[\"']?[^\n]*\n(.*?)\n\s*\2\b", re.S)
+INLINE_IMPORT = re.compile(r"(?:^|[;\n\"'`(])\s*(?:import\s+([\w., ]+)|from\s+(\w[\w.]*)\s+import)")
+
+
+def is_fedora(interp):
+    """True for python3, /usr/bin/python3, python3.15; False for an environment's python."""
+    interp = re.split(r"[\"'`(\[=]", interp)[-1]  # spawn('python3 -> python3
+    return bool(re.fullmatch(r"(?:/usr/bin/|/bin/)?python3?(?:\.\d+)?", interp))
+
+
+@functools.lru_cache(None)
+def expand(token, bases):
+    """The existing file a path in a script means, or None."""
+    token = re.sub(r"^(?:\$\{?HOME\}?|\$\$HOME|%h|~)(?=/)", str(HOME), token)
+    if "$" in token or not re.search(r"[A-Za-z]", token):
+        return
+    for base in [Path("/")] if token.startswith("/") else bases:
+        p = Path(os.path.normpath(base / token))
+        if p.is_file():
+            return p
+
+
+def shebang(text):
+    return text.split("\n", 1)[0] if text.startswith("#!") else ""
+
+
+def is_python(p, text):
+    return p.suffix == ".py" or "python" in shebang(text)
+
+
+def on_fedora(p, text):
+    """Does running this file directly put it on Fedora's python?"""
+    line = shebang(text)
+    if not line:
+        return p.suffix == ".py"
+    words = [w for w in line[2:].split() if not w.startswith("-")]
+    if "uv" in words:
+        return False
+    return is_fedora(words[1] if words[0].endswith("/env") and len(words) > 1 else words[0])
+
+
+class Walk:
+    def __init__(self):
+        self.py = {}       # path -> {"from": who mentions it, "cwd": dirs}
+        self.inline = {}   # path -> modules used by python -c and heredocs
+        self.seen = set()  # files read for mentions
+        self.done = set()  # paths visited at least once
+
+    def mention(self, text, bases, who, depth):
+        for m in DASH_C.finditer(text):
+            if is_fedora(m[1]):
+                self.add_inline(who, m[2])
+        for m in HEREDOC.finditer(text):
+            if is_fedora(m[1]):
+                self.add_inline(who, m[3])
+        for line in text.splitlines():
+            if len(line) > 3000:  # minified code
+                continue
+            stripped = line.strip()
+            if stripped.startswith(("#", "//", "*")) and not stripped.startswith("#!"):
+                continue
+            here = list(bases)
+            for cd in CD_RE.findall(line):
+                d = Path(re.sub(r"^(?:\$\{?HOME\}?|\$\$HOME|%h|~)(?=/|$)", str(HOME), cd))
+                if d.is_absolute() and d.is_dir():
+                    here.insert(0, d)
+            if "/" not in line and ".py" not in line and ".sh" not in line and "js" not in line:
+                continue
+            for m in PATH_RE.finditer(line):
+                tok = m[0]
+                # After a variable ("$DIR/watch.py") the rest is looked up next to the script.
+                if m.start() and line[m.start() - 1] in "$}" and "/" in tok:
+                    tok = tok.split("/", 1)[1]
+                if "/" not in tok and not re.search(r"\.(py|sh|js|mjs|cjs)$", tok):
+                    continue
+                p = expand(tok, tuple(here))
+                if p and (p not in self.done or is_python(p, read(p) or "")):
+                    before = PY_BEFORE.search(line[max(0, m.start() - 160):m.start()])
+                    self.done.add(p)
+                    self.visit(p, who, here, before[1] if before else None, depth + 1)
+
+    def add_inline(self, who, code):
+        mods = set()
+        for names, frm in INLINE_IMPORT.findall(code.replace("\\n", "\n")):
+            for n in ([frm] if frm else names.split(",")):
+                n = n.strip().split(" ")[0].split(".")[0]
+                if n:
+                    mods.add(n)
+        if mods - STDLIB:
+            self.inline.setdefault(who, set()).update(mods - STDLIB)
+
+    def visit(self, p, who, bases=(), interp=None, depth=0):
+        real = Path(os.path.realpath(p))
+        if depth > 6 or str(real).startswith(("/usr/bin/", "/usr/lib", "/usr/share/", "/etc/", "/proc/", "/dev/")):
+            return
+        if PRUNE & set(real.parts) or any(i in real.parents for i in IGNORE + SKIP):
+            return
+        text = read(real)
+        if text is None:
+            return
+        if is_python(real, text) and who != real:  # a script's own usage text proves nothing
+            by_python = isinstance(who, Path) and who.suffix == ".py"
+            item = self.py.setdefault(real, {"from": set(), "cwd": set(), "how": set()})
+            if interp:
+                how = "fedora" if is_fedora(interp) else "own"
+            elif shebang(text) and not on_fedora(real, text):
+                how = "own"
+            elif shebang(text) and os.access(real, os.X_OK) and not by_python:
+                how = "shebang"
+            # A .py file that another .py file names is a module, unless that file starts pythons.
+            elif by_python and not shebang(text) and "python3" not in (read(who) or ""):
+                how = "module"
+            else:
+                how = "unclear"
+            item["how"].add(how)
+            if how != "module":
+                item["from"].add(str(who))
+            item["cwd"].update(b for b in bases if b != HOME)
+        elif not is_python(real, text) and real.name != "SKILL.md" and real.suffix not in ("", ".sh", ".js", ".mjs", ".cjs", ".bash", ".zsh") and not shebang(text):
+            return
+        if real in self.seen:
+            return
+        self.seen.add(real)
+        self.mention(text, [real.parent, *[b for b in bases if b != real.parent]][:4], real, depth)
+
+
+def roots(walk):
+    for p in unit_files():
+        text = read(p) or ""
+        wd = re.search(r"^WorkingDirectory=-?(\S+)", text, re.M)
+        bases = [Path(wd[1].replace("%h", str(HOME)).replace("~", str(HOME), 1))] if wd else []
+        for line in text.splitlines():
+            if re.match(r"Exec\w*=", line):
+                walk.mention(line.split("=", 1)[1].lstrip("-@:+!"), [*bases, HOME], p, 0)
+    for d in (HOME / ".local/bin", HOME / "bin", Path("/usr/local/bin")):
+        for p in sorted(d.glob("*")) if d.is_dir() else ():
+            walk.visit(p, d)
+    # Skills and tools are run on demand, so nothing else may mention them.
+    for d in (HOME / "tools", HOME / ".openclaw/skills-repo/pc", HOME / ".openclaw/skills-repo/shared",
+              HOME / ".openclaw/workspace/lib", HOME / ".local/share/vicinae/scripts",
+              HOME / ".local/share/gnome-shell/extensions", HOME / ".claude/skills", HOME / ".claude/hooks"):
+        for root, dirs, files in os.walk(d, followlinks=False):
+            dirs[:] = [x for x in dirs if x not in PRUNE and not (Path(root) / x / "pyvenv.cfg").exists()]
+            for f in files:
+                p = Path(root) / f
+                if p.suffix in (".py", ".sh", ".js", ".mjs", "") or f == "SKILL.md" or os.access(p, os.X_OK):
+                    # Every file here is a starting point, so one that names no script leads nowhere.
+                    if p.suffix == ".py" or re.search(r"python|\.py\b|\.sh\b", read(p) or ""):
+                        walk.visit(p, d)
+    for p in (HOME / ".local/share/applications").glob("*.desktop"):
+        for line in re.findall(r"^Exec=(.*)", read(p) or "", re.M):
+            walk.mention(line, [HOME], p, 0)
+    shortcuts = sh("gsettings", "list-recursively", "org.gnome.settings-daemon.plugins.media-keys")
+    for path in re.findall(r"'(/org/gnome/[^']*custom\d+/)'", shortcuts):
+        cmd = sh("gsettings", "get",
+                 f"org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:{path}", "command")
+        walk.mention(cmd.strip().strip("'\""), [HOME], "GNOME shortcut", 0)
+    try:
+        hooks = json.loads(read(HOME / ".claude/settings.json") or "{}")
+    except ValueError:
+        hooks = {}
+    for cmd in re.findall(r'"command": "((?:[^"\\]|\\.)*)"', json.dumps(hooks)):
+        walk.mention(cmd.replace('\\"', '"'), [HOME], "Claude settings", 0)
+    if os.path.exists("/usr/bin/crontab"):
+        walk.mention(sh("crontab", "-l"), [HOME], "crontab", 0)
+
+
+class Imports(ast.NodeVisitor):
+    """Imports of one file. Soft: inside try/except (has a fallback) or inside a function."""
+
+    def __init__(self):
+        self.hard, self.soft, self.paths, self.guard = set(), set(), [], 0
+
+    def note(self, name):
+        (self.soft if self.guard else self.hard).add(name)
+
+    def visit_Import(self, node):
+        for a in node.names:
+            self.note(a.name)
+
+    def visit_ImportFrom(self, node):
+        if not node.level and node.module:
+            self.note(node.module)
+
+    def visit_FunctionDef(self, node):
+        self.guard += 1
+        self.generic_visit(node)
+        self.guard -= 1
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Try(self, node):
+        caught = {getattr(n, "id", None) for h in node.handlers if h.type for n in ast.walk(h.type)}
+        soft = bool(caught & {"ImportError", "ModuleNotFoundError", "Exception"}) \
+            or any(h.type is None for h in node.handlers)
+        self.guard += soft
+        for n in node.body:
+            self.visit(n)
+        self.guard -= soft
+        for n in [*node.handlers, *node.orelse, *node.finalbody]:
+            self.visit(n)
+
+
+def outside_imports(script, dirs):
+    """Non-standard-library imports of a script and of the local files it imports."""
+    hard, soft, todo, seen, error = set(), set(), [script], set(), None
+    while todo:
+        f = todo.pop()
+        if f in seen:
+            continue
+        seen.add(f)
+        text = read(f)
+        try:
+            tree = ast.parse(text or "")
+        except (SyntaxError, ValueError) as e:
+            error = error or f"{short(f)}: {e}"
+            continue
+        # sys.path.insert(0, <folder>) in any spelling: collect folders named in the file.
+        extra = []
+        if "sys.path" in (text or ""):
+            for s in re.findall(r"[\"']((?:~|/|\.\.?/)?[\w./@-]+)[\"']", text):
+                for base in (f.parent, f.parent.parent, HOME):
+                    d = Path(os.path.expanduser(s)) if s[0] in "~/" else base / s
+                    if d.is_dir() and "site-packages" not in d.parts:
+                        extra.append(d)
+            extra += [f.parent.parent, f.parent.parent.parent]
+        look = [f.parent, script.parent, *extra, *dirs]
+        v = Imports()
+        v.visit(tree)
+        for name in v.hard | v.soft:
+            top = name.split(".")[0]
+            if top in STDLIB:
+                continue
+            local = None
+            for d in look:
+                rel = d.joinpath(*name.split("."))
+                for c in (rel.with_suffix(".py"), rel / "__init__.py", d / f"{top}.py", d / top / "__init__.py"):
+                    if c.is_file():
+                        local = c
+                        break
+                if local or (d / top).is_dir() and any((d / top).glob("*.py")):
+                    break
+            else:
+                (hard if name in v.hard else soft).add(top)
+                continue
+            if local:
+                todo.append(local)
+    return hard, soft - hard, error
+
+
+def try_import(mod):
+    # From / and with -I, so only what rpm installed can answer.
+    r = subprocess.run([FEDORA, "-I", "-c", f"import {mod}"], capture_output=True, text=True, cwd="/", timeout=60)
+    return mod, "" if r.returncode == 0 else (r.stderr.strip().splitlines() or ["failed"])[-1]
+
+
+def scripts():
+    walk = Walk()
+    roots(walk)
+    rows = []
+    for p, info in walk.py.items():
+        text = read(p) or ""
+        if re.search(r"^# /// script", text, re.M) and "uv" in shebang(text):
+            continue
+        hard, soft, error = outside_imports(p, sorted(info["cwd"]))
+        rows.append({"path": short(p), "from": sorted(short(x) for x in info["from"])[:3], "how": info["how"],
+                     "hard": hard, "soft": soft, "error": error})
+    for who, mods in walk.inline.items():
+        near = [who.parent, who.parent.parent] if isinstance(who, Path) else []
+        mods = {m for m in mods if not any((d / f"{m}.py").is_file() or (d / m).is_dir() for d in near)}
+        rows.append({"path": short(who) + " (inline python)", "from": [], "how": {"fedora"}, "hard": mods,
+                     "soft": set(), "error": None})
+    mods = sorted({m for r in rows for m in r["hard"] | r["soft"]})
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        result = dict(pool.map(try_import, mods))
+    for r in rows:
+        r["missing"] = {m: result[m] for m in sorted(r["hard"]) if result[m]}
+        r["maybe_missing"] = sorted(m for m in r["soft"] if result[m])
+        r["rpm"] = sorted(m for m in r["hard"] | r["soft"] if not result[m])
+        r["hard"], r["soft"] = sorted(r["hard"]), sorted(r["soft"])
+        how = r["how"]
+        r["how"] = sorted(how)
+        if "fedora" in how or ("shebang" in how and "own" not in how):
+            r["state"] = ("broken" if r["missing"] or r["error"] else
+                          "watch" if r["rpm"] or r["maybe_missing"] else "ok")
+        elif "unclear" in how and "own" not in how:
+            r["state"] = "watch" if r["missing"] or r["rpm"] or r["error"] else "ok"
+        else:
+            r["state"] = "ok"  # its own environment runs it, or it is only a module
+    return sorted(rows, key=lambda r: r["path"])
+
+
+def main():
+    if {"-h", "--help"} & set(sys.argv):
+        print(__doc__)
+        return 0
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        envs, scr = pool.submit(environments), pool.submit(scripts)
+        data = {"python": sys.version.split()[0], "environments": envs.result(), "units": versioned_units(),
+                "packages": loose_packages(), "scripts": scr.result()}
+    rows = [r for k in ("environments", "units", "packages", "scripts") for r in data[k]]
+    count = {s: sum(r["state"] == s for r in rows) for s in ("broken", "breaks", "watch", "ok")}
+    data["count"] = count
+    if "--json" in sys.argv:
+        print(json.dumps(data, indent=1))
+        return int(count["broken"] > 0)
+
+    mark = {"broken": "BROKEN    ", "breaks": "WILL BREAK", "watch": "watch     ", "ok": "ok        "}
+    order = list(mark)
+    print(f"Fedora's python is {data['python']}. Broken now: {count['broken']}. "
+          f"Will break at the next version: {count['breaks']}. "
+          f"Watch: {count['watch']}. Safe: {count['ok']}.")
+
+    def section(title, rows, line):
+        shown = [r for r in rows if r["state"] != "ok"]
+        print(f"\n== {title}: {len(shown)} to look at, {len(rows) - len(shown)} safe")
+        for r in sorted(shown, key=lambda r: order.index(r["state"])):
+            print(f"  {mark[r['state']]} {line(r)}")
+
+    section("Environments", data["environments"], lambda r: f"{r['path']}: {r['why']}")
+    section("Units that name a python version", data["units"], lambda r: f"{r['unit']}: {r['line']}")
+    section("Packages installed outside rpm and uv", data["packages"],
+            lambda r: f"{r['path']}: {', '.join(r['packages'])} ({r['why']})")
+
+    def script_line(r):
+        bits = []
+        if r["missing"]:
+            bits.append("cannot import " + ", ".join(r["missing"]))
+        if r["maybe_missing"]:
+            bits.append("one part of it needs " + ", ".join(r["maybe_missing"]) + ", which is missing")
+        if r["error"]:
+            bits.append(r["error"])
+        if r["rpm"]:
+            bits.append("uses Fedora's " + ", ".join(r["rpm"]))
+        if not {"fedora", "shebang"} & set(r["how"]):
+            bits.append("launcher unclear")
+        return f"{r['path']}: {'; '.join(bits)}" + (f"  [from {r['from'][0]}]" if r["from"] else "")
+    section("Scripts on Fedora's python with outside imports", data["scripts"], script_line)
+    if "--all" in sys.argv:
+        print("\n== Safe")
+        for r in data["environments"] + data["scripts"]:
+            if r["state"] == "ok":
+                print(f"  {r['path']}")
+    return int(count["broken"] > 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

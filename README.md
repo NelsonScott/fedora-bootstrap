@@ -21,6 +21,7 @@ Blue Yeti, a 4K monitor). Read a piece before you run it, and take what is usefu
 | **Browser add-ons** | Chrome extensions mapped to Firefox add-ons, Vimium settings. | [`FIREFOX_EXTENSIONS.md`](FIREFOX_EXTENSIONS.md), [`vimium/`](vimium/) |
 | **Face unlock** | Howdy with an IR webcam, including the SELinux module GDM needs. | [`faceauth/`](faceauth/) |
 | **Living next to a Mac** | BlueBubbles (iMessage via your Mac) with a one-key unfreeze for its NVIDIA redraw bug. | [`desktop/bin/bbfix`](desktop/bin/bbfix) |
+| **Before a Fedora upgrade** | Fedora 45 swapped Python 3.14 for 3.15 and every virtual environment built on the system Python died. This lists what the next Python change would break: environments, units, stray pip packages, scripts. Read only, about 20 seconds. | [`python/python-upgrade-check`](python/python-upgrade-check) |
 | **Expiring folder** | Downloads, screenshots and LocalSend drops go to `~/Expiring`, a real disk folder where anything untouched for 30 days is deleted (Fedora keeps `/tmp` in RAM). | [`desktop/expiring/`](desktop/expiring/) |
 | **AirDrop-ish** | LocalSend set up so iPhone screenshots land in a folder. | [`desktop/localsend/`](desktop/localsend/) |
 
