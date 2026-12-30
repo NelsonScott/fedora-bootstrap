@@ -7,7 +7,13 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
+
+// GNOME 51 plays its own screenshot sound from a file. GNOME 50 played the sound theme's camera shutter, which
+// Scott prefers. The file is swapped on its way to the sound player: no root, nothing under /usr changes, and a
+// gnome-shell update cannot undo it. Check or hear it:  ... --method org.scottnelson.DesktopActions.ScreenshotSound
+const NEW_SHUTTER = '/gnome-shell/sounds/screen-capture.oga';
+const OLD_SHUTTER = '/usr/share/sounds/freedesktop/stereo/camera-shutter.oga';
 
 // Steam launches games as steam_app_<appid>; gamescope wraps them when in use.
 const GAME_CLASS = /^(steam_app_|gamescope)/i;
@@ -105,6 +111,7 @@ const IFACE = `
     <method name="TileAll"><arg type="s" name="result" direction="out"/></method>
     <method name="ListWindows"><arg type="s" name="json" direction="out"/></method>
     <method name="FocusedWindow"><arg type="s" name="title" direction="out"/></method>
+    <method name="ScreenshotSound"><arg type="s" name="result" direction="out"/></method>
   </interface>
 </node>`;
 
@@ -112,10 +119,48 @@ export default class DesktopActions extends Extension {
     enable() {
         this._dbus = Gio.DBusExportedObject.wrapJSObject(IFACE, this);
         this._dbus.export(Gio.DBus.session, '/org/scottnelson/DesktopActions');
+        this._oldShutter();
     }
     disable() {
         this._dbus?.unexport();
         this._dbus = null;
+        this._inj?.clear();
+        this._inj = null;
+    }
+
+    _oldShutter() {
+        this._swaps = 0;
+        this._inj = null;
+        try {
+            if (!Meta.SoundPlayer || !GLib.file_test(OLD_SHUTTER, GLib.FileTest.EXISTS)) return;
+            const self = this;
+            this._inj = new InjectionManager();
+            this._inj.overrideMethod(Meta.SoundPlayer.prototype, 'play_from_file', orig => function (file, description, cancellable) {
+                try {
+                    if (file?.get_path()?.endsWith(NEW_SHUTTER)) {
+                        file = Gio.File.new_for_path(OLD_SHUTTER);
+                        self._swaps++;
+                    }
+                } catch (e) {
+                    console.warn(`desktop-actions: screenshot sound: ${e.message}`);
+                }
+                return orig.call(this, file, description, cancellable);
+            });
+        } catch (e) {
+            console.warn(`desktop-actions: old screenshot sound not set up: ${e.message}`);
+        }
+    }
+
+    // Plays what a screenshot plays now and says which sound that was.
+    ScreenshotSound() {
+        const before = this._swaps ?? 0;
+        try {
+            global.display.get_sound_player().play_from_file(
+                Gio.File.new_for_path(`${global.datadir}/sounds/screen-capture.oga`), 'Screenshot sound check', null);
+        } catch (e) {
+            return `could not play: ${e.message}`;
+        }
+        return (this._swaps ?? 0) > before ? `old camera shutter (${this._swaps} so far)` : "GNOME's own sound (the swap is not active)";
     }
 
     _focused() {
