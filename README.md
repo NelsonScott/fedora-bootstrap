@@ -75,6 +75,5 @@ and `network/`. The keyd files document themselves in their comments.
 
 ---
 
-Built with help from Claude (like most things these days). It runs my daily driver, but
-I haven't tested it on anyone else's hardware, so treat it as a reference rather than
-an installer.
+This runs my daily driver, but I haven't tested it on anyone else's hardware, so treat it
+as a reference rather than an installer.
